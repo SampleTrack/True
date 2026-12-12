@@ -19,6 +19,7 @@ from pymongo import ASCENDING, TEXT
 from pymongo.errors import DuplicateKeyError, OperationFailure
 
 from database.client import database
+from database.index_utils import safe_index
 from info import (
     COLLECTION_NAME,
     MAX_QUERY_LENGTH,
@@ -64,8 +65,8 @@ class FileDoc:
 
 
 async def ensure_media_indexes() -> None:
-    await collection.create_index([("file_type", ASCENDING)], name="file_type_idx")
-    await collection.create_index([("file_name", ASCENDING)], name="file_name_idx")
+    await safe_index(collection, [("file_type", ASCENDING)], name="file_type_idx")
+    await safe_index(collection, [("file_name", ASCENDING)], name="file_name_idx")
     try:
         await collection.create_index(
             [("file_name", TEXT), ("caption", TEXT)],

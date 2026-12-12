@@ -14,6 +14,7 @@ from typing import Any
 from pymongo import ASCENDING
 
 from database.client import database
+from database.index_utils import safe_index
 from info import VERIFY_TOKEN_TTL_MINUTES
 
 logger = logging.getLogger(__name__)
@@ -28,10 +29,10 @@ def _now() -> datetime:
 
 
 async def ensure_session_indexes() -> None:
-    await refs.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0, name="ref_ttl")
-    await sessions.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0, name="sess_ttl")
-    await tokens.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0, name="token_ttl")
-    await tokens.create_index([("token_hash", ASCENDING)], unique=True, name="token_hash_uniq")
+    await safe_index(refs, [("expires_at", ASCENDING)], expireAfterSeconds=0, name="ref_ttl")
+    await safe_index(sessions, [("expires_at", ASCENDING)], expireAfterSeconds=0, name="sess_ttl")
+    await safe_index(tokens, [("expires_at", ASCENDING)], expireAfterSeconds=0, name="token_ttl")
+    await safe_index(tokens, [("token_hash", ASCENDING)], unique=True, name="token_hash_uniq")
 
 
 # ------------------------------------------------------------- callback refs #

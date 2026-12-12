@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from pymongo import ASCENDING
+from pymongo.errors import DuplicateKeyError
 
 from database.client import database
 from info import (
@@ -44,7 +45,31 @@ class Database:
         self.meta = database.bot_meta
 
     # ---------------------------------------------------------------- setup #
+    async def _dedupe_by_id(self, collection, label: str) -> int:
+        """Remove duplicate documents sharing the same `id`, keeping the oldest.
+
+        Needed so the unique index can be built on data created before the
+        index existed.
+        """
+        pipeline = [
+            {"$match": {"id": {"$exists": True}}},
+            {"$sort": {"_id": 1}},
+            {"$group": {"_id": "$id", "ids": {"$push": "$_id"}, "count": {"$sum": 1}}},
+            {"$match": {"count": {"$gt": 1}}},
+        ]
+        removed = 0
+        async for doc in collection.aggregate(pipeline, allowDiskUse=True):
+            extra = doc["ids"][1:]  # keep the oldest, drop the rest
+            result = await collection.delete_many({"_id": {"$in": extra}})
+            removed += result.deleted_count
+        if removed:
+            logger.warning("Removed %d duplicate documents from %s", removed, label)
+        return removed
+
     async def ensure_indexes(self) -> None:
+        await self._dedupe_by_id(self.col, "users")
+        await self._dedupe_by_id(self.grp, "groups")
+
         await self.col.create_index([("id", ASCENDING)], unique=True, name="user_id_uniq")
         await self.col.create_index([("created_at", ASCENDING)], name="user_created_idx")
         await self.grp.create_index([("id", ASCENDING)], unique=True, name="chat_id_uniq")
@@ -241,23 +266,31 @@ class Database:
     # ------------------------------------------------------------ reporting #
     async def claim_daily_report(self, report_date: str) -> bool:
         """Only one instance/restart may send the report for a given date."""
-        result = await self.meta.update_one(
-            {"_id": "daily_report", "last_sent_date": {"$ne": report_date}},
-            {"$set": {"last_sent_date": report_date, "sent_at": utcnow()}},
-            upsert=True,
-        )
+        try:
+            result = await self.meta.update_one(
+                {"_id": "daily_report", "last_sent_date": {"$ne": report_date}},
+                {"$set": {"last_sent_date": report_date, "sent_at": utcnow()}},
+                upsert=True,
+            )
+        except DuplicateKeyError:
+            # Doc exists and already has this date -> someone else claimed it.
+            return False
         return result.modified_count > 0 or result.upserted_id is not None
 
     async def acquire_lock(self, name: str, owner: str, minutes: int = 5) -> bool:
         now = utcnow()
-        result = await self.meta.update_one(
-            {
-                "_id": f"lock:{name}",
-                "$or": [{"expires_at": {"$lt": now}}, {"owner": owner}],
-            },
-            {"$set": {"owner": owner, "expires_at": now + timedelta(minutes=minutes)}},
-            upsert=True,
-        )
+        try:
+            result = await self.meta.update_one(
+                {
+                    "_id": f"lock:{name}",
+                    "$or": [{"expires_at": {"$lt": now}}, {"owner": owner}],
+                },
+                {"$set": {"owner": owner, "expires_at": now + timedelta(minutes=minutes)}},
+                upsert=True,
+            )
+        except DuplicateKeyError:
+            # Lock exists, not expired, held by someone else.
+            return False
         return result.matched_count > 0 or result.upserted_id is not None
 
     async def release_lock(self, name: str, owner: str) -> None:

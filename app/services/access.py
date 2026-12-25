@@ -21,6 +21,7 @@ SETTINGS_CACHE: TTLCache[int, dict[str, Any]] = TTLCache(maxsize=5_000, ttl=300)
 SPAM_CACHE: TTLCache[tuple[int, int], dict[str, Any]] = TTLCache(maxsize=50_000, ttl=120)
 _SEEN_USERS: TTLCache[int, bool] = TTLCache(maxsize=50_000, ttl=600)
 _SEEN_CHATS: TTLCache[int, bool] = TTLCache(maxsize=10_000, ttl=600)
+_SUB_CACHE: TTLCache[tuple[int, int], bool] = TTLCache(maxsize=20_000, ttl=60)
 _ADMIN_CACHE: TTLCache[tuple[int, int | str], bool] | None = None
 
 
@@ -65,6 +66,9 @@ async def is_subscribed(client: Any, user_id: int) -> bool:
     auth_channel = get_settings().auth_channel
     if not auth_channel:
         return True
+    cache_key = (auth_channel, int(user_id))
+    if _SUB_CACHE.get(cache_key):
+        return True
     try:
         member = await client.get_chat_member(auth_channel, int(user_id))
     except UserNotParticipant:
@@ -75,7 +79,10 @@ async def is_subscribed(client: Any, user_id: int) -> bool:
     except Exception:
         logger.exception("Subscription check failed for %s", user_id)
         return True
-    return member.status not in (ChatMemberStatus.BANNED, ChatMemberStatus.LEFT)
+    subscribed = member.status not in (ChatMemberStatus.BANNED, ChatMemberStatus.LEFT)
+    if subscribed:
+        _SUB_CACHE[cache_key] = True
+    return subscribed
 
 
 async def check_access(

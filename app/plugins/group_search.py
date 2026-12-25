@@ -28,8 +28,7 @@ from app.services.access import (
     touch_user,
 )
 from app.services.deletion import schedule_delete
-from app.services.delivery import send_file_to_user
-from app.services.formatting import default_caption, esc, normalise_query
+from app.services.formatting import esc, normalise_query
 from app.services.search import (
     build_file_buttons,
     build_pagination_row,
@@ -415,17 +414,47 @@ async def file_delivery_callback(client, query) -> None:
         settings = await get_chat_settings(query.message.chat.id)
         protect = bool(settings.get("file_secure", cfg.protect_content))
 
+    from app.services.delivery import deliver_file
+    from app.services.formatting import get_size
+
+    chat_title = (
+        query.message.chat.title
+        if query.message and query.message.chat and query.message.chat.title
+        else "Private"
+    )
     try:
-        sent = await send_file_to_user(
+        sent, sent_to_channel = await deliver_file(
             client,
-            user_id,
-            file,
+            user_id=user_id,
+            mention=query.from_user.mention,
+            chat_title=chat_title,
+            file=file,
             protect=protect,
-            caption=default_caption(file),
         )
-        if cfg.delete_delay:
-            await schedule_delete(sent, cfg.delete_delay)
-        await query.answer("File sent in private chat.", show_alert=True)
+        if sent_to_channel:
+            file_url = getattr(sent, "link", None) or cfg.file_forward
+            minutes = max(1, cfg.delete_delay // 60) if cfg.delete_delay else 0
+            text = Templates.FILE_MSG.format(
+                mention=query.from_user.mention,
+                file_name=esc(file.file_name),
+                file_size=esc(get_size(file.file_size)),
+                minutes=minutes,
+            )
+            markup = (
+                InlineKeyboardMarkup([[InlineKeyboardButton("📥 Get File", url=file_url)]])
+                if file_url
+                else None
+            )
+            notice = await query.message.reply_text(
+                text,
+                reply_markup=markup,
+                disable_web_page_preview=True,
+            )
+            if cfg.delete_delay:
+                await schedule_delete(notice, cfg.delete_delay)
+            await query.answer("File sent to channel!")
+        else:
+            await query.answer("File sent in private chat.", show_alert=True)
     except UserIsBlocked:
         await query.answer("Start and unblock the bot in private chat first.", show_alert=True)
     except Exception:

@@ -19,8 +19,8 @@ from app.db.sessions import consume_verify_token, resolve_file_ref
 from app.plugins.filters import admin_only
 from app.services.access import add_new_user, check_access
 from app.services.deletion import schedule_delete
-from app.services.delivery import iter_channel_messages, send_file_to_user
-from app.services.formatting import default_caption, esc, get_size
+from app.services.delivery import iter_channel_messages
+from app.services.formatting import esc, get_size
 from app.services.verification import build_verify_buttons, check_verification, mark_verified
 from app.state import state
 from app.texts import Templates
@@ -169,13 +169,16 @@ async def deliver_by_ref(client, message, ref_key: str) -> None:
         )
         return
 
+    from app.services.delivery import deliver_file
+
     try:
-        sent = await send_file_to_user(
+        sent, sent_to_channel = await deliver_file(
             client,
-            user_id,
-            file,
+            user_id=user_id,
+            mention=message.from_user.mention,
+            chat_title="Private",
+            file=file,
             protect=cfg.protect_content,
-            caption=default_caption(file),
         )
     except Exception:
         logger.exception("File delivery failed: user=%s ref=%s", user_id, ref_key)
@@ -184,12 +187,31 @@ async def deliver_by_ref(client, message, ref_key: str) -> None:
         )
         return
 
-    await message.reply_text(
-        f"✅ Sent <code>{esc(file.file_name)}</code>\n"
-        f"Size: <code>{esc(get_size(file.file_size))}</code>"
-    )
-    if cfg.delete_delay:
-        await schedule_delete(sent, cfg.delete_delay)
+    if sent_to_channel:
+        file_url = getattr(sent, "link", None) or cfg.file_forward
+        minutes = max(1, cfg.delete_delay // 60) if cfg.delete_delay else 0
+        markup = (
+            InlineKeyboardMarkup([[InlineKeyboardButton("📥 Get File", url=file_url)]])
+            if file_url
+            else None
+        )
+        notice = await message.reply_text(
+            Templates.FILE_MSG.format(
+                mention=message.from_user.mention,
+                file_name=esc(file.file_name),
+                file_size=esc(get_size(file.file_size)),
+                minutes=minutes,
+            ),
+            reply_markup=markup,
+            disable_web_page_preview=True,
+        )
+        if cfg.delete_delay:
+            await schedule_delete(notice, cfg.delete_delay)
+    else:
+        await message.reply_text(
+            f"✅ Sent <code>{esc(file.file_name)}</code>\n"
+            f"Size: <code>{esc(get_size(file.file_size))}</code>"
+        )
 
 
 def _read_json_file(path: str) -> object:
@@ -410,16 +432,38 @@ async def recheck_subscription(client, query) -> None:
         )
         return
 
+    from app.services.delivery import deliver_file
+
     try:
-        sent = await send_file_to_user(
+        sent, sent_to_channel = await deliver_file(
             client,
-            query.from_user.id,
-            file,
+            user_id=query.from_user.id,
+            mention=query.from_user.mention,
+            chat_title="Private",
+            file=file,
             protect=cfg.protect_content,
-            caption=default_caption(file),
         )
-        if cfg.delete_delay:
-            await schedule_delete(sent, cfg.delete_delay)
+        if sent_to_channel:
+            file_url = getattr(sent, "link", None) or cfg.file_forward
+            minutes = max(1, cfg.delete_delay // 60) if cfg.delete_delay else 0
+            markup = (
+                InlineKeyboardMarkup([[InlineKeyboardButton("📥 Get File", url=file_url)]])
+                if file_url
+                else None
+            )
+            notice = await client.send_message(
+                query.from_user.id,
+                Templates.FILE_MSG.format(
+                    mention=query.from_user.mention,
+                    file_name=esc(file.file_name),
+                    file_size=esc(get_size(file.file_size)),
+                    minutes=minutes,
+                ),
+                reply_markup=markup,
+                disable_web_page_preview=True,
+            )
+            if cfg.delete_delay:
+                await schedule_delete(notice, cfg.delete_delay)
     except Exception:
         logger.exception("Delivery after subscription check failed")
         await client.send_message(

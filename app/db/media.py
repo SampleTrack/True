@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from cachetools import TTLCache
 from pymongo import ASCENDING, TEXT
 from pymongo.errors import DuplicateKeyError, OperationFailure
 
@@ -21,6 +22,11 @@ logger = logging.getLogger(__name__)
 SAVED = "saved"
 DUPLICATE = "duplicate"
 ERROR = "error"
+
+_SEARCH_CACHE: TTLCache[tuple[str, str | None, int, int], tuple[list[Any], int | str, int]] = (
+    TTLCache(maxsize=1_000, ttl=60)
+)
+_FILE_CACHE: TTLCache[str, Any] = TTLCache(maxsize=5_000, ttl=300)
 
 
 def _collection():
@@ -131,10 +137,16 @@ async def save_file(
         logger.exception("save_file failed for %s", file_unique_id)
         return ERROR
 
-    return SAVED if result.upserted_id is not None else DUPLICATE
+    if result.upserted_id is not None:
+        _SEARCH_CACHE.clear()
+        _FILE_CACHE.pop(file_unique_id, None)
+        return SAVED
+    _FILE_CACHE.pop(file_unique_id, None)
+    return DUPLICATE
 
 
 async def refresh_file_id(file_unique_id: str, file_id: str) -> None:
+    _FILE_CACHE.pop(file_unique_id, None)
     await _collection().update_one(
         {"_id": file_unique_id},
         {"$set": {"file_id": file_id, "updated_at": datetime.now(UTC)}},
@@ -142,8 +154,15 @@ async def refresh_file_id(file_unique_id: str, file_id: str) -> None:
 
 
 async def get_file_details(file_unique_id: str) -> FileDoc | None:
+    cached = _FILE_CACHE.get(file_unique_id)
+    if cached is not None:
+        return cached
     raw = await _collection().find_one({"_id": file_unique_id})
-    return FileDoc.from_mongo(raw) if raw else None
+    if not raw:
+        return None
+    doc = FileDoc.from_mongo(raw)
+    _FILE_CACHE[file_unique_id] = doc
+    return doc
 
 
 async def get_search_results(
@@ -155,7 +174,16 @@ async def get_search_results(
     """Return (files, next_offset, total), capped at settings.max_search_count."""
     settings = get_settings()
     page_size = max_results or settings.search_page_size
-    regex = build_search_regex(query, max_length=settings.max_query_length)
+    norm = normalise_query(query, max_length=settings.max_query_length)
+    if not norm:
+        return [], "", 0
+
+    cache_key = (norm.casefold(), file_type, page_size, max(0, int(offset)))
+    cached = _SEARCH_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    regex = build_search_regex(norm, max_length=settings.max_query_length)
     if regex is None:
         return [], "", 0
 
@@ -186,11 +214,16 @@ async def get_search_results(
         return [], "", 0
 
     files = [FileDoc.from_mongo(row) for row in rows]
+    for f in files:
+        _FILE_CACHE[f.file_unique_id] = f
+
     next_offset: int | str = offset + len(files)
     if len(files) < page_size or next_offset >= total:
         next_offset = ""
 
-    return files, next_offset, total
+    result = (files, next_offset, total)
+    _SEARCH_CACHE[cache_key] = result
+    return result
 
 
 async def count_documents() -> int:
@@ -203,4 +236,7 @@ async def delete_files(query: str) -> int:
     if regex is None:
         return 0
     result = await _collection().delete_many({"file_name": regex})
+    if result.deleted_count:
+        _SEARCH_CACHE.clear()
+        _FILE_CACHE.clear()
     return result.deleted_count

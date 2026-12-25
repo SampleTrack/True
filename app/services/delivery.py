@@ -86,3 +86,52 @@ async def send_file_to_user(
             caption=caption,
             protect_content=protect,
         )
+
+
+async def deliver_file(
+    client: Any,
+    *,
+    user_id: int,
+    mention: str,
+    chat_title: str,
+    file: FileDoc,
+    protect: bool,
+) -> tuple[Any, bool]:
+    """Send file to FILE_CHANNEL if configured, otherwise to user's private chat.
+
+    Returns (sent_message, sent_to_channel).
+    """
+    from app.config import get_settings
+    from app.services.deletion import schedule_delete
+    from app.services.formatting import default_caption, esc, get_size
+    from app.texts import Templates
+
+    cfg = get_settings()
+    if cfg.file_channel:
+        channel_caption = Templates.CHANNEL_CAP.format(
+            file_name=esc(file.file_name),
+            file_size=esc(get_size(file.file_size)),
+            mention=mention,
+            chat_title=esc(chat_title),
+        )[:1024]
+        sent = await send_file_to_user(
+            client,
+            cfg.file_channel,
+            file,
+            protect=protect,
+            caption=channel_caption,
+        )
+        if cfg.delete_delay:
+            await schedule_delete(sent, cfg.delete_delay)
+        return sent, True
+
+    sent = await send_file_to_user(
+        client,
+        user_id,
+        file,
+        protect=protect,
+        caption=default_caption(file),
+    )
+    if cfg.delete_delay:
+        await schedule_delete(sent, cfg.delete_delay)
+    return sent, False

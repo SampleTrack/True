@@ -55,6 +55,21 @@ class Templates:
 
     VERIFY_SUC = "<b>Verified</b>\n\nThanks {mention}. You now have access for {hours} hours."
 
+    FILE_MSG = (
+        "<b>Your file is ready</b>\n\n"
+        "Requested by: {mention}\n"
+        "Name: <code>{file_name}</code>\n"
+        "Size: <code>{file_size}</code>\n\n"
+        "This link expires in {minutes} minutes. Forward it to Saved Messages."
+    )
+
+    CHANNEL_CAP = (
+        "<b>Name:</b> <code>{file_name}</code>\n"
+        "<b>Size:</b> {file_size}\n"
+        "<b>Requested by:</b> {mention}\n"
+        "<b>Group:</b> {chat_title}"
+    )
+
     LOG_TEXT_P = (
         "#NewUser\n\n"
         "ID: <code>{user_id}</code>\n"

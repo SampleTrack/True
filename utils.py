@@ -467,33 +467,41 @@ async def send_file_to_user(
     client, user_id: int, file: FileDoc, *, protect: bool, caption: str
 ):
     """Direct delivery with one automatic file-reference refresh."""
-    try:
-        return await client.send_cached_media(
-            chat_id=user_id,
-            file_id=file.file_id,
-            caption=caption,
-            protect_content=protect,
+    if file.file_id:
+        try:
+            return await client.send_cached_media(
+                chat_id=user_id,
+                file_id=file.file_id,
+                caption=caption,
+                protect_content=protect,
+            )
+        except Exception as error:
+            text = str(error).upper()
+            recoverable = (
+                "FILE_REFERENCE" in text
+                or "FILE_ID_INVALID" in text
+                or "FAILED TO DECODE" in text
+            )
+            if not recoverable or not file.source_chat_id or not file.source_message_id:
+                raise
+    elif not file.source_chat_id or not file.source_message_id:
+        raise ValueError(f"Missing file_id for {file.file_unique_id}")
+
+    source = await client.get_messages(file.source_chat_id, file.source_message_id)
+    media = (
+        getattr(source, source.media.value, None) if source and source.media else None
+    )
+    if not media or not getattr(media, "file_id", None):
+        raise ValueError(
+            f"Could not refresh file_id for {file.file_unique_id} from source message"
         )
-    except Exception as error:
-        text = str(error).upper()
-        recoverable = "FILE_REFERENCE" in text or "FILE_ID_INVALID" in text
-        if not recoverable or not file.source_chat_id or not file.source_message_id:
-            raise
-        source = await client.get_messages(file.source_chat_id, file.source_message_id)
-        media = (
-            getattr(source, source.media.value, None)
-            if source and source.media
-            else None
-        )
-        if not media:
-            raise
-        await refresh_file_id(file.file_unique_id, media.file_id)
-        return await client.send_cached_media(
-            chat_id=user_id,
-            file_id=media.file_id,
-            caption=caption,
-            protect_content=protect,
-        )
+    await refresh_file_id(file.file_unique_id, media.file_id)
+    return await client.send_cached_media(
+        chat_id=user_id,
+        file_id=media.file_id,
+        caption=caption,
+        protect_content=protect,
+    )
 
 
 def default_caption(file: FileDoc) -> str:

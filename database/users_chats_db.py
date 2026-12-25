@@ -11,6 +11,7 @@ from pymongo import ASCENDING
 from pymongo.errors import DuplicateKeyError
 
 from database.client import database
+from database.index_utils import safe_index
 from info import (
     DELETE_DELAY,
     MELCOW_NEW_USERS,
@@ -70,18 +71,14 @@ class Database:
         await self._dedupe_by_id(self.col, "users")
         await self._dedupe_by_id(self.grp, "groups")
 
-        await self.col.create_index(
-            [("id", ASCENDING)], unique=True, name="user_id_uniq"
+        await safe_index(
+            self.col, [("id", ASCENDING)], unique=True, name="user_id_uniq"
         )
-        await self.col.create_index(
-            [("created_at", ASCENDING)], name="user_created_idx"
+        await safe_index(self.col, [("created_at", ASCENDING)], name="user_created_idx")
+        await safe_index(
+            self.grp, [("id", ASCENDING)], unique=True, name="chat_id_uniq"
         )
-        await self.grp.create_index(
-            [("id", ASCENDING)], unique=True, name="chat_id_uniq"
-        )
-        await self.grp.create_index(
-            [("created_at", ASCENDING)], name="chat_created_idx"
-        )
+        await safe_index(self.grp, [("created_at", ASCENDING)], name="chat_created_idx")
 
     # ---------------------------------------------------------------- users #
     async def upsert_user(self, user_id: int, name: str | None) -> bool:

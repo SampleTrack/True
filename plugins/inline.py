@@ -90,6 +90,8 @@ async def inline_search(client, query):
 
     results = []
     for file in files:
+        if not file.file_id:
+            continue
         result_id = hashlib.sha256(
             f"{file.file_unique_id}:{offset}".encode()
         ).hexdigest()[:32]

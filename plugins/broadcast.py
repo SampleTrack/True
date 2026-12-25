@@ -3,6 +3,7 @@ import secrets
 import time
 from datetime import UTC, datetime
 
+from pymongo import ASCENDING
 from pymongo.errors import DuplicateKeyError
 from pyrogram import Client, filters
 from pyrogram.errors import (
@@ -14,6 +15,7 @@ from pyrogram.errors import (
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from database.client import database
+from database.index_utils import safe_index
 from database.users_chats_db import db
 from info import ADMINS
 
@@ -23,7 +25,7 @@ jobs = database.broadcast_jobs
 
 
 async def ensure_broadcast_indexes():
-    await jobs.create_index("created_at")
+    await safe_index(jobs, [("created_at", ASCENDING)], name="broadcast_created_idx")
 
 
 async def create_job(kind: str, admin_id: int) -> str:

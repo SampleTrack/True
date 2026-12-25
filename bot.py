@@ -4,7 +4,8 @@ import sys
 from datetime import timedelta
 
 from aiohttp import web
-from pyrogram import Client, __version__ as pyrogram_version
+from pyrogram import Client
+from pyrogram import __version__ as pyrogram_version
 from pyrogram.raw.all import layer
 
 from database.client import close_database, ping_database
@@ -85,9 +86,7 @@ class Bot(Client):
         start_background_workers()
 
         if DAILY_REPORT:
-            self.report_task = asyncio.create_task(
-                daily_report_worker(self)
-            )
+            self.report_task = asyncio.create_task(daily_report_worker(self))
 
         logger.info(
             "%s (@%s) started on Pyrogram %s, layer %s, bot version %s",
@@ -106,9 +105,7 @@ class Bot(Client):
                 f"Maintenance: <code>{temp.MAINTENANCE_MODE}</code>",
             )
         except Exception:
-            logger.exception(
-                "Could not write the restart log. Check LOG_CHANNEL."
-            )
+            logger.exception("Could not write the restart log. Check LOG_CHANNEL.")
 
     async def stop(self, *args) -> None:
         if self.report_task:
@@ -141,9 +138,7 @@ async def daily_report_worker(client: Bot) -> None:
             if target <= now:
                 target += timedelta(days=1)
 
-            await asyncio.sleep(
-                max(30, (target - now).total_seconds())
-            )
+            await asyncio.sleep(max(30, (target - now).total_seconds()))
 
             report_date = local_now().strftime("%Y-%m-%d")
             if not await db.claim_daily_report(report_date):

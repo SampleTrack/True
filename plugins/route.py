@@ -8,7 +8,9 @@ routes = web.RouteTableDef()
 
 @routes.get("/", allow_head=True)
 async def root(request: web.Request) -> web.Response:
-    return web.json_response({"service": "true-telegram-file-bot", "version": BOT_VERSION})
+    return web.json_response(
+        {"service": "true-telegram-file-bot", "version": BOT_VERSION}
+    )
 
 
 @routes.get("/health/live", allow_head=True)

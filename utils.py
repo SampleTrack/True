@@ -8,8 +8,7 @@ import itertools
 import logging
 import re
 import time
-import unicodedata
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from html import escape
 from typing import Any
 from urllib.parse import urlparse
@@ -18,7 +17,6 @@ import aiohttp
 import pytz
 from bs4 import BeautifulSoup
 from cachetools import TTLCache
-from pyrogram import enums
 from pyrogram.enums import ChatMemberStatus
 from pyrogram.errors import (
     ChannelPrivate,
@@ -28,9 +26,9 @@ from pyrogram.errors import (
     PeerIdInvalid,
     UserNotParticipant,
 )
-from pyrogram.types import InlineKeyboardButton, Message
+from pyrogram.types import InlineKeyboardButton
 
-from database.ia_filterdb import FileDoc, refresh_file_id
+from database.ia_filterdb import FileDoc, normalise_query, refresh_file_id
 from database.session_db import create_verify_token
 from database.users_chats_db import db
 from info import (
@@ -42,14 +40,12 @@ from info import (
     CUSTOM_FILE_CAPTION,
     HOW_TO_VERIFY,
     IS_VERIFY,
-    MAX_LIST_ELM,
-    MAX_QUERY_LENGTH,
     SHORTLINK_API,
     SHORTLINK_URL,
     TIMEZONE,
-    VERIFY_HOURS,
     VERIFY2_API,
     VERIFY2_URL,
+    VERIFY_HOURS,
 )
 
 logger = logging.getLogger(__name__)
@@ -74,8 +70,6 @@ class temp:
     U_NAME: str | None = None
     B_NAME: str | None = None
     MAINTENANCE_MODE: bool = False
-    USERS_CANCEL: bool = False
-    GROUPS_CANCEL: bool = False
 
 
 # --------------------------------------------------------------------------- #
@@ -99,10 +93,6 @@ def get_size(size: Any) -> str:
     return f"{size:.2f} {units[index]}"
 
 
-def humanbytes(size: Any) -> str:
-    return get_size(size)
-
-
 def truncate(value: str, limit: int) -> str:
     value = value or ""
     return value if len(value) <= limit else value[: limit - 1] + "…"
@@ -113,21 +103,6 @@ def button_label(file_name: str, size: str, limit: int = 55) -> str:
     return prefix + truncate(file_name or "Unknown", max(1, limit - len(prefix)))
 
 
-def normalise_query(value: str | None) -> str:
-    if not value:
-        return ""
-    value = unicodedata.normalize("NFKC", str(value))
-    return re.sub(r"\s+", " ", value).strip()[:MAX_QUERY_LENGTH]
-
-
-def list_to_str(items) -> str:
-    if not items:
-        return "N/A"
-    if MAX_LIST_ELM:
-        items = items[: int(MAX_LIST_ELM)]
-    return ", ".join(str(item) for item in items)
-
-
 def local_now() -> datetime:
     return datetime.now(TZ)
 
@@ -136,7 +111,7 @@ def day_bounds_utc(local_day: datetime | None = None) -> tuple[datetime, datetim
     """Start and end of a local calendar day, expressed in UTC."""
     local_day = local_day or local_now()
     start_local = TZ.localize(datetime.combine(local_day.date(), datetime.min.time()))
-    start_utc = start_local.astimezone(timezone.utc)
+    start_utc = start_local.astimezone(UTC)
     return start_utc, start_utc + timedelta(days=1)
 
 
@@ -183,7 +158,9 @@ async def schedule_delete(message, delay: int = 0) -> None:
     if delay <= 0:
         await safe_delete(message)
         return
-    heapq.heappush(_delete_heap, (time.monotonic() + delay, next(_delete_counter), message))
+    heapq.heappush(
+        _delete_heap, (time.monotonic() + delay, next(_delete_counter), message)
+    )
     _delete_event.set()
 
 
@@ -216,7 +193,7 @@ async def _deletion_worker() -> None:
                     await asyncio.wait_for(_delete_event.wait(), timeout=wait)
                     _delete_event.clear()
                     continue
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
             heapq.heappop(_delete_heap)
             await safe_delete(message)
@@ -282,7 +259,11 @@ async def is_subscribed(client, user_id: int) -> bool:
 
 
 async def check_access(
-    client, user_id: int, *, require_subscription: bool = True, whitelist_only: bool = False
+    client,
+    user_id: int,
+    *,
+    require_subscription: bool = True,
+    whitelist_only: bool = False,
 ) -> tuple[bool, str | None]:
     """Returns (allowed, reason) where reason is banned/maintenance/
     not_authorised/subscribe."""
@@ -296,7 +277,11 @@ async def check_access(
         return False, "maintenance"
     if whitelist_only and AUTH_USERS and user_id not in AUTH_USERS:
         return False, "not_authorised"
-    if require_subscription and AUTH_CHANNEL and not await is_subscribed(client, user_id):
+    if (
+        require_subscription
+        and AUTH_CHANNEL
+        and not await is_subscribed(client, user_id)
+    ):
         return False, "subscribe"
     return True, None
 
@@ -310,7 +295,10 @@ async def is_chat_admin(client, chat_id: int, user_id: int) -> bool:
         return cached
     try:
         member = await client.get_chat_member(chat_id, user_id)
-        result = member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+        result = member.status in (
+            ChatMemberStatus.ADMINISTRATOR,
+            ChatMemberStatus.OWNER,
+        )
     except Exception:
         result = False
     ADMIN_CACHE[cache_key] = result
@@ -376,7 +364,7 @@ async def check_verification(user_id: int) -> bool:
 async def mark_verified(client, user_id: int) -> datetime:
     from info import LOG_CHANNEL
 
-    until = datetime.now(timezone.utc) + timedelta(hours=VERIFY_HOURS)
+    until = datetime.now(UTC) + timedelta(hours=VERIFY_HOURS)
     await db.set_verified(user_id, until)
     try:
         local = until.astimezone(TZ)
@@ -390,7 +378,9 @@ async def mark_verified(client, user_id: int) -> datetime:
     return until
 
 
-async def build_verify_buttons(user_id: int, payload: str | None) -> list[list[InlineKeyboardButton]]:
+async def build_verify_buttons(
+    user_id: int, payload: str | None
+) -> list[list[InlineKeyboardButton]]:
     token = await create_verify_token(user_id, payload)
     deep_link = f"https://t.me/{temp.U_NAME}?start=vf_{token}"
     short = await shorten_link(deep_link)
@@ -455,41 +445,6 @@ async def search_gagala(text: str) -> list[str]:
 # --------------------------------------------------------------------------- #
 # Telegram helpers
 # --------------------------------------------------------------------------- #
-def get_file_id(msg: Message):
-    if not msg.media:
-        return None
-    for message_type in (
-        "photo", "animation", "audio", "document", "video", "video_note", "voice", "sticker"
-    ):
-        obj = getattr(msg, message_type, None)
-        if obj:
-            setattr(obj, "message_type", message_type)
-            return obj
-    return None
-
-
-def extract_user(message: Message) -> tuple[int | str | None, str | None]:
-    if message.reply_to_message and message.reply_to_message.from_user:
-        user = message.reply_to_message.from_user
-        return user.id, user.first_name
-    if len(message.command) > 1:
-        if (
-            message.entities
-            and len(message.entities) > 1
-            and message.entities[1].type == enums.MessageEntityType.TEXT_MENTION
-        ):
-            entity = message.entities[1]
-            return entity.user.id, entity.user.first_name
-        raw = message.command[1]
-        try:
-            return int(raw), raw
-        except ValueError:
-            return raw, raw
-    if message.from_user:
-        return message.from_user.id, message.from_user.first_name
-    return None, None
-
-
 async def iter_channel_messages(client, chat_id: int, first_id: int, last_id: int):
     """Version-safe replacement for client.iter_messages()."""
     first_id, last_id = min(first_id, last_id), max(first_id, last_id)
@@ -508,7 +463,9 @@ async def iter_channel_messages(client, chat_id: int, first_id: int, last_id: in
                 yield message
 
 
-async def send_file_to_user(client, user_id: int, file: FileDoc, *, protect: bool, caption: str):
+async def send_file_to_user(
+    client, user_id: int, file: FileDoc, *, protect: bool, caption: str
+):
     """Direct delivery with one automatic file-reference refresh."""
     try:
         return await client.send_cached_media(
@@ -523,7 +480,11 @@ async def send_file_to_user(client, user_id: int, file: FileDoc, *, protect: boo
         if not recoverable or not file.source_chat_id or not file.source_message_id:
             raise
         source = await client.get_messages(file.source_chat_id, file.source_message_id)
-        media = getattr(source, source.media.value, None) if source and source.media else None
+        media = (
+            getattr(source, source.media.value, None)
+            if source and source.media
+            else None
+        )
         if not media:
             raise
         await refresh_file_id(file.file_unique_id, media.file_id)

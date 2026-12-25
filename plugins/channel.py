@@ -18,10 +18,7 @@ async def index_message(message) -> str | None:
     else:
         return None
 
-    file_name = (
-        getattr(media, "file_name", None)
-        or f"{file_type}_{message.id}"
-    )
+    file_name = getattr(media, "file_name", None) or f"{file_type}_{message.id}"
 
     return await save_file(
         file_id=media.file_id,

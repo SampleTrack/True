@@ -1,17 +1,16 @@
+import asyncio
 import base64
 import json
 import logging
 import os
-import random
-import re
+from pathlib import Path
 
-from pyrogram import Client, enums, filters
+from pyrogram import Client, filters
 from pyrogram.errors import ChatAdminRequired, FloodWait
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from database.ia_filterdb import get_file_details
 from database.session_db import consume_verify_token, resolve_file_ref
-from database.users_chats_db import db
 from info import (
     ADMINS,
     AUTH_CHANNEL,
@@ -19,7 +18,6 @@ from info import (
     BOT_VERSION,
     DELETE_DELAY,
     IS_VERIFY,
-    LOG_CHANNEL,
     PROTECT_CONTENT,
     SUPPORT_CHAT,
     UPDATE_CHANNEL,
@@ -33,7 +31,6 @@ from utils import (
     check_verification,
     default_caption,
     esc,
-    format_file_caption,
     get_size,
     iter_channel_messages,
     mark_verified,
@@ -49,7 +46,12 @@ BATCH_FILES: dict[str, list] = {}
 
 def home_buttons() -> InlineKeyboardMarkup:
     rows = [
-        [InlineKeyboardButton("➕ Add me to your group", url=f"https://t.me/{temp.U_NAME}?startgroup=true")],
+        [
+            InlineKeyboardButton(
+                "➕ Add me to your group",
+                url=f"https://t.me/{temp.U_NAME}?startgroup=true",
+            )
+        ],
         [
             InlineKeyboardButton("ℹ️ Help", callback_data="help"),
             InlineKeyboardButton("😊 About", callback_data="about"),
@@ -83,7 +85,9 @@ async def force_sub_prompt(client, message, payload: str | None) -> None:
         invite = link.invite_link
     except ChatAdminRequired:
         logger.error("Bot must be an admin in AUTH_CHANNEL to create invite links")
-        await message.reply_text("Force-subscribe is misconfigured. Please contact support.")
+        await message.reply_text(
+            "Force-subscribe is misconfigured. Please contact support."
+        )
         return
     except Exception:
         logger.exception("Could not create the force-sub invite link")
@@ -92,10 +96,20 @@ async def force_sub_prompt(client, message, payload: str | None) -> None:
 
     buttons = [[InlineKeyboardButton("📢 Join channel", url=invite)]]
     if payload:
-        buttons.append([InlineKeyboardButton("✅ Claim access", callback_data=f"recheck:{payload}")])
+        buttons.append(
+            [
+                InlineKeyboardButton(
+                    "✅ Claim access", callback_data=f"recheck:{payload}"
+                )
+            ]
+        )
     else:
-        buttons.append([InlineKeyboardButton("✅ Claim access", callback_data="recheck:start")])
-    await message.reply_text(script.FORCE_SUB_TEXT, reply_markup=InlineKeyboardMarkup(buttons))
+        buttons.append(
+            [InlineKeyboardButton("✅ Claim access", callback_data="recheck:start")]
+        )
+    await message.reply_text(
+        script.FORCE_SUB_TEXT, reply_markup=InlineKeyboardMarkup(buttons)
+    )
 
 
 @Client.on_message(filters.command("start") & filters.incoming & filters.private)
@@ -107,7 +121,9 @@ async def start_command(client, message):
     if not allowed and reason == "banned":
         return
     if not allowed and reason == "maintenance":
-        return await message.reply_text("🛠 The bot is under maintenance. Please try again later.")
+        return await message.reply_text(
+            "🛠 The bot is under maintenance. Please try again later."
+        )
 
     payload = message.command[1] if len(message.command) > 1 else None
 
@@ -116,10 +132,14 @@ async def start_command(client, message):
         token = payload[3:]
         record = await consume_verify_token(user_id, token)
         if not record:
-            return await message.reply_text("<b>This verification link is invalid or expired.</b>")
+            return await message.reply_text(
+                "<b>This verification link is invalid or expired.</b>"
+            )
         await mark_verified(client, user_id)
         await message.reply_text(
-            script.VERIFY_SUC.format(mention=message.from_user.mention, hours=VERIFY_HOURS)
+            script.VERIFY_SUC.format(
+                mention=message.from_user.mention, hours=VERIFY_HOURS
+            )
         )
         if record.get("payload"):
             return await deliver_by_ref(client, message, record["payload"])
@@ -146,21 +166,26 @@ async def start_command(client, message):
 async def deliver_by_ref(client, message, ref_key: str):
     file_unique_id = await resolve_file_ref(ref_key)
     if not file_unique_id:
-        return await message.reply_text("<b>This link expired. Please search again.</b>")
+        return await message.reply_text(
+            "<b>This link expired. Please search again.</b>"
+        )
 
     file = await get_file_details(file_unique_id)
     if not file:
-        return await message.reply_text("<b>That file is no longer in the database.</b>")
+        return await message.reply_text(
+            "<b>That file is no longer in the database.</b>"
+        )
 
     user_id = message.from_user.id
     if IS_VERIFY and not await check_verification(user_id):
         buttons = await build_verify_buttons(user_id, ref_key)
         return await message.reply_text(
-            script.VERIFY_MSG.format(mention=message.from_user.mention, hours=VERIFY_HOURS),
+            script.VERIFY_MSG.format(
+                mention=message.from_user.mention, hours=VERIFY_HOURS
+            ),
             reply_markup=InlineKeyboardMarkup(buttons),
-            disable            disable_web_page_preview=True,
+            disable_web_page_preview=True,
         )
-        return
 
     caption = default_caption(file)
     try:
@@ -195,8 +220,10 @@ async def send_batch(client, message, batch_id: str):
             if not path:
                 raise ValueError("Could not download batch manifest")
             try:
-                with open(path, "r", encoding="utf-8") as file:
-                    records = json.load(file)
+                raw_json = await asyncio.to_thread(
+                    Path(path).read_text, encoding="utf-8"
+                )
+                records = json.loads(raw_json)
             finally:
                 try:
                     os.remove(path)
@@ -265,9 +292,9 @@ async def send_batch(client, message, batch_id: str):
 async def send_dstore(client, message, encoded: str):
     status = await message.reply_text("Preparing stored messages…")
     try:
-        decoded = base64.urlsafe_b64decode(
-            encoded + "=" * (-len(encoded) % 4)
-        ).decode("utf-8")
+        decoded = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode(
+            "utf-8"
+        )
         parts = decoded.split("_", 3)
         if len(parts) < 3:
             raise ValueError("Malformed DSTORE payload")
@@ -275,11 +302,7 @@ async def send_dstore(client, message, encoded: str):
         first_id = int(parts[0])
         last_id = int(parts[1])
         chat_id = int(parts[2])
-        protected = (
-            parts[3] == "/pbatch"
-            if len(parts) == 4
-            else PROTECT_CONTENT
-        )
+        protected = parts[3] == "/pbatch" if len(parts) == 4 else PROTECT_CONTENT
     except (ValueError, UnicodeDecodeError):
         return await status.edit_text("Invalid stored-message link.")
 
@@ -326,10 +349,17 @@ async def send_dstore(client, message, encoded: str):
         except FloodWait as error:
             await client.sleep(error.value)
             try:
-                sent = await source.copy(
-                    message.chat.id,
-                    protect_content=protected,
-                )
+                if source.media:
+                    sent = await source.copy(
+                        message.chat.id,
+                        caption=caption[:1024],
+                        protect_content=protected,
+                    )
+                else:
+                    sent = await source.copy(
+                        message.chat.id,
+                        protect_content=protected,
+                    )
                 sent_count += 1
                 if DELETE_DELAY:
                     await schedule_delete(sent, DELETE_DELAY)
@@ -344,9 +374,7 @@ async def send_dstore(client, message, encoded: str):
 
         await client.sleep(0.35)
 
-    await status.edit_text(
-        f"Stored batch complete. Sent {sent_count} message(s)."
-    )
+    await status.edit_text(f"Stored batch complete. Sent {sent_count} message(s).")
 
 
 @Client.on_callback_query(filters.regex(r"^recheck:"))
@@ -498,9 +526,7 @@ async def about_command(client, message):
 
 
 @Client.on_message(
-    filters.command(["batch", "pbatch"])
-    & filters.user(ADMINS)
-    & filters.private
+    filters.command(["batch", "pbatch"]) & filters.user(ADMINS) & filters.private
 )
 async def create_stored_batch_link(client, message):
     """Usage: /batch <channel_id> <first_message_id> <last_message_id>."""
@@ -521,7 +547,7 @@ async def create_stored_batch_link(client, message):
         return await message.reply_text("A batch cannot exceed 500 messages.")
 
     mode = "/pbatch" if message.command[0].lower() == "pbatch" else "batch"
-    raw = f"{first_id}_{last_id}_{chat_id}_{mode}".encode("utf-8")
+    raw = f"{first_id}_{last_id}_{chat_id}_{mode}".encode()
     encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
     link = f"https://t.me/{temp.U_NAME}?start=DSTORE-{encoded}"
 

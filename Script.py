@@ -13,8 +13,14 @@ Add me to your group and send a movie or series name to get files instantly."""
 <b>Admin commands</b>
 /stats - bot statistics
 /index - index a channel
+/channel - indexing instructions
+/delete - delete indexed files matching a query
 /maintenance on|off - freeze the bot for non-admins
-/broadcast - reply to a message to broadcast
+/settings - configure group settings
+/broadcast - reply to a message to broadcast to users
+/groupbroadcast - reply to a message to broadcast to groups
+/pinbroadcast - broadcast and pin in groups
+/batch /pbatch - create a stored-message batch link
 /ban /unban /disable /enable /leave /invite
 /users /chats /logs"""
 
@@ -46,19 +52,6 @@ Verify once to unlock files for the next {hours} hours."""
     VERIFY_SUC = """<b>Verified</b>
 
 Thanks {mention}. You now have access for {hours} hours."""
-
-    FILE_MSG = """<b>Your file is ready</b>
-
-Requested by: {mention}
-Name: <code>{file_name}</code>
-Size: {file_size}
-
-This link expires in {minutes} minutes. Forward it to Saved Messages."""
-
-    CHANNEL_CAP = """<b>Name:</b> <code>{file_name}</code>
-<b>Size:</b> {file_size}
-<b>Requested by:</b> {mention}
-<b>Group:</b> {chat_title}"""
 
     LOG_TEXT_P = """#NewUser
 

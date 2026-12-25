@@ -8,6 +8,7 @@ import os
 import re
 import sys
 from string import Formatter
+from urllib.parse import urlparse
 
 ID_PATTERN = re.compile(r"^-?\d+$")
 _ERRORS: list[str] = []
@@ -96,7 +97,9 @@ def _caption(name: str, default: str, allowed: set[str]) -> str:
     fields = {f for _, f, _, _ in Formatter().parse(template) if f}
     unknown = fields - allowed
     if unknown:
-        _fail(f"{name} uses unknown fields: {sorted(unknown)}; allowed: {sorted(allowed)}")
+        _fail(
+            f"{name} uses unknown fields: {sorted(unknown)}; allowed: {sorted(allowed)}"
+        )
         return default
     return template
 
@@ -182,14 +185,25 @@ SHORTLINK_URL = _str("SHORTLINK_URL")
 SHORTLINK_API = _str("SHORTLINK_API")
 VERIFY2_URL = _str("VERIFY2_URL")
 VERIFY2_API = _str("VERIFY2_API")
+
+
+def _extract_host(value: str) -> str:
+    value = value.strip().lower()
+    if not value:
+        return ""
+    return (
+        urlparse(value if "://" in value else f"https://{value}").netloc or value
+    ).lower()
+
+
 ALLOWED_SHORTENER_HOSTS = {
-    host.lower()
+    _extract_host(host)
     for host in _str("ALLOWED_SHORTENER_HOSTS").replace(",", " ").split()
     if host
 }
 if not ALLOWED_SHORTENER_HOSTS:
     ALLOWED_SHORTENER_HOSTS = {
-        host.lower() for host in (SHORTLINK_URL, VERIFY2_URL) if host
+        h for h in (_extract_host(SHORTLINK_URL), _extract_host(VERIFY2_URL)) if h
     }
 
 if IS_VERIFY and not SHORTLINK_URL:
@@ -209,7 +223,7 @@ PORT = _int("PORT", 8080)
 if not (1 <= PORT <= 65535):
     _fail(f"PORT must be between 1 and 65535, got {PORT}")
 
-BOT_VERSION = "5.1.0"
+BOT_VERSION = "6.1.0"
 
 if _ERRORS:
     print("Configuration errors:", file=sys.stderr)

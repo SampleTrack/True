@@ -36,9 +36,7 @@ def settings_keyboard(
             ]
         )
 
-    rows.append(
-        [InlineKeyboardButton("Close", callback_data="close_result")]
-    )
+    rows.append([InlineKeyboardButton("Close", callback_data="close_result")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -47,17 +45,12 @@ async def settings_command(client, message):
     if not message.from_user:
         return
 
-    if (
-        message.from_user.id not in ADMINS
-        and not await is_chat_admin(
-            client,
-            message.chat.id,
-            message.from_user.id,
-        )
+    if message.from_user.id not in ADMINS and not await is_chat_admin(
+        client,
+        message.chat.id,
+        message.from_user.id,
     ):
-        return await message.reply_text(
-            "Only group admins can change these settings."
-        )
+        return await message.reply_text("Only group admins can change these settings.")
 
     settings = await get_settings(message.chat.id)
     await message.reply_text(
@@ -93,13 +86,10 @@ async def setting_callback(client, query):
             show_alert=True,
         )
 
-    if (
-        query.from_user.id not in ADMINS
-        and not await is_chat_admin(
-            client,
-            chat_id,
-            query.from_user.id,
-        )
+    if query.from_user.id not in ADMINS and not await is_chat_admin(
+        client,
+        chat_id,
+        query.from_user.id,
     ):
         return await query.answer(
             "Only group admins can change settings.",
@@ -111,9 +101,5 @@ async def setting_callback(client, query):
     await save_group_settings(chat_id, key, new_value)
 
     settings[key] = new_value
-    await query.message.edit_reply_markup(
-        settings_keyboard(chat_id, settings)
-    )
-    await query.answer(
-        f"{SETTING_LABELS[key]}: {'ON' if new_value else 'OFF'}"
-    )
+    await query.message.edit_reply_markup(settings_keyboard(chat_id, settings))
+    await query.answer(f"{SETTING_LABELS[key]}: {'ON' if new_value else 'OFF'}")

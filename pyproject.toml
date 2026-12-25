@@ -1,6 +1,6 @@
 [project]
 name = "true-telegram-file-bot"
-version = "5.1.0"
+version = "6.1.0"
 description = "Telegram media indexing and file search bot"
 requires-python = ">=3.11,<3.13"
 license = { text = "GPL-2.0-only" }
@@ -34,6 +34,7 @@ indent-style = "space"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.pyright]

@@ -8,7 +8,7 @@ far below Telegram's 64-byte limit.
 import hashlib
 import logging
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pymongo import ASCENDING
@@ -25,14 +25,22 @@ tokens = database.verify_tokens
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 async def ensure_session_indexes() -> None:
-    await safe_index(refs, [("expires_at", ASCENDING)], expireAfterSeconds=0, name="ref_ttl")
-    await safe_index(sessions, [("expires_at", ASCENDING)], expireAfterSeconds=0, name="sess_ttl")
-    await safe_index(tokens, [("expires_at", ASCENDING)], expireAfterSeconds=0, name="token_ttl")
-    await safe_index(tokens, [("token_hash", ASCENDING)], unique=True, name="token_hash_uniq")
+    await safe_index(
+        refs, [("expires_at", ASCENDING)], expireAfterSeconds=0, name="ref_ttl"
+    )
+    await safe_index(
+        sessions, [("expires_at", ASCENDING)], expireAfterSeconds=0, name="sess_ttl"
+    )
+    await safe_index(
+        tokens, [("expires_at", ASCENDING)], expireAfterSeconds=0, name="token_ttl"
+    )
+    await safe_index(
+        tokens, [("token_hash", ASCENDING)], unique=True, name="token_hash_uniq"
+    )
 
 
 # ------------------------------------------------------------- callback refs #
@@ -55,7 +63,11 @@ async def resolve_file_ref(key: str) -> str | None:
 
 # ---------------------------------------------------------- search sessions #
 async def create_search_session(
-    *, user_id: int, chat_id: int, query: str, file_type: str | None = None,
+    *,
+    user_id: int,
+    chat_id: int,
+    query: str,
+    file_type: str | None = None,
     ttl_minutes: int = 60,
 ) -> str:
     key = secrets.token_urlsafe(8)
@@ -76,10 +88,17 @@ async def get_search_session(key: str) -> dict[str, Any] | None:
     return await sessions.find_one({"_id": key})
 
 
-async def store_spell_options(key: str, options: list[str], ttl_minutes: int = 30) -> None:
+async def store_spell_options(
+    key: str, options: list[str], ttl_minutes: int = 30
+) -> None:
     await sessions.update_one(
         {"_id": key},
-        {"$set": {"spell_options": options, "expires_at": _now() + timedelta(minutes=ttl_minutes)}},
+        {
+            "$set": {
+                "spell_options": options,
+                "expires_at": _now() + timedelta(minutes=ttl_minutes),
+            }
+        },
         upsert=True,
     )
 

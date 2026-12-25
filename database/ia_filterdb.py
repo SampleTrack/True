@@ -12,7 +12,7 @@ import logging
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from pymongo import ASCENDING, TEXT
@@ -108,7 +108,7 @@ async def save_file(
     source_message_id: int | None = None,
 ) -> str:
     """Insert or refresh one media document. Returns SAVED / DUPLICATE / ERROR."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     clean_name = re.sub(r"[_\-.+]", " ", str(file_name or "")).strip() or "Unknown"
 
     try:
@@ -144,7 +144,7 @@ async def save_file(
 async def refresh_file_id(file_unique_id: str, file_id: str) -> None:
     await collection.update_one(
         {"_id": file_unique_id},
-        {"$set": {"file_id": file_id, "updated_at": datetime.now(timezone.utc)}},
+        {"$set": {"file_id": file_id, "updated_at": datetime.now(UTC)}},
     )
 
 
@@ -169,9 +169,7 @@ async def get_search_results(
         return [], "", 0
 
     if USE_CAPTION_FILTER:
-        selector: dict[str, Any] = {
-            "$or": [{"file_name": regex}, {"caption": regex}]
-        }
+        selector: dict[str, Any] = {"$or": [{"file_name": regex}, {"caption": regex}]}
     else:
         selector = {"file_name": regex}
 

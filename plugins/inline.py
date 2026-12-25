@@ -49,10 +49,7 @@ async def inline_search(client, query):
     file_type = None
 
     if "|" in raw_query:
-        raw_query, file_type = [
-            part.strip()
-            for part in raw_query.split("|", 1)
-        ]
+        raw_query, file_type = [part.strip() for part in raw_query.split("|", 1)]
         file_type = file_type.lower() or None
 
     if not raw_query:
@@ -94,7 +91,7 @@ async def inline_search(client, query):
     results = []
     for file in files:
         result_id = hashlib.sha256(
-            f"{file.file_unique_id}:{offset}".encode("utf-8")
+            f"{file.file_unique_id}:{offset}".encode()
         ).hexdigest()[:32]
 
         results.append(
@@ -117,9 +114,7 @@ async def inline_search(client, query):
             cache_time=min(CACHE_TIME, 15),
             is_personal=True,
             switch_pm_text=(
-                f"Results: {total}"
-                if results
-                else f'No results for "{raw_query}"'
+                f"Results: {total}" if results else f'No results for "{raw_query}"'
             ),
             switch_pm_parameter="start",
             next_offset=str(next_offset) if next_offset != "" else "",

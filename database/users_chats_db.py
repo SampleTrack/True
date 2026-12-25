@@ -4,7 +4,7 @@ All datetimes are stored in UTC. Display conversion happens in utils.py.
 """
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pymongo import ASCENDING
@@ -34,7 +34,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class Database:
@@ -70,10 +70,18 @@ class Database:
         await self._dedupe_by_id(self.col, "users")
         await self._dedupe_by_id(self.grp, "groups")
 
-        await self.col.create_index([("id", ASCENDING)], unique=True, name="user_id_uniq")
-        await self.col.create_index([("created_at", ASCENDING)], name="user_created_idx")
-        await self.grp.create_index([("id", ASCENDING)], unique=True, name="chat_id_uniq")
-        await self.grp.create_index([("created_at", ASCENDING)], name="chat_created_idx")
+        await self.col.create_index(
+            [("id", ASCENDING)], unique=True, name="user_id_uniq"
+        )
+        await self.col.create_index(
+            [("created_at", ASCENDING)], name="user_created_idx"
+        )
+        await self.grp.create_index(
+            [("id", ASCENDING)], unique=True, name="chat_id_uniq"
+        )
+        await self.grp.create_index(
+            [("created_at", ASCENDING)], name="chat_created_idx"
+        )
 
     # ---------------------------------------------------------------- users #
     async def upsert_user(self, user_id: int, name: str | None) -> bool:
@@ -101,10 +109,14 @@ class Database:
         return await self.col.count_documents({})
 
     async def daily_users_count(self, start: datetime, end: datetime) -> int:
-        return await self.col.count_documents({"created_at": {"$gte": start, "$lt": end}})
+        return await self.col.count_documents(
+            {"created_at": {"$gte": start, "$lt": end}}
+        )
 
     def get_all_users(self):
-        return self.col.find({}, {"id": 1, "name": 1, "ban_status": 1}).sort("_id", ASCENDING)
+        return self.col.find({}, {"id": 1, "name": 1, "ban_status": 1}).sort(
+            "_id", ASCENDING
+        )
 
     async def delete_user(self, user_id: int) -> None:
         await self.col.delete_one({"id": int(user_id)})
@@ -206,7 +218,9 @@ class Database:
             "reason": status.get("reason", ""),
         }
 
-    async def disable_chat(self, chat_id: int, reason: str = "No reason provided") -> bool:
+    async def disable_chat(
+        self, chat_id: int, reason: str = "No reason provided"
+    ) -> bool:
         result = await self.grp.update_one(
             {"id": int(chat_id)},
             {"$set": {"chat_status": {"is_disabled": True, "reason": reason}}},
@@ -231,10 +245,14 @@ class Database:
         return await self.grp.count_documents({})
 
     async def daily_chats_count(self, start: datetime, end: datetime) -> int:
-        return await self.grp.count_documents({"created_at": {"$gte": start, "$lt": end}})
+        return await self.grp.count_documents(
+            {"created_at": {"$gte": start, "$lt": end}}
+        )
 
     def get_all_chats(self):
-        return self.grp.find({}, {"id": 1, "title": 1, "chat_status": 1}).sort("_id", ASCENDING)
+        return self.grp.find({}, {"id": 1, "title": 1, "chat_status": 1}).sort(
+            "_id", ASCENDING
+        )
 
     # ------------------------------------------------------------- settings #
     async def get_settings(self, chat_id: int) -> dict[str, Any]:
@@ -285,7 +303,12 @@ class Database:
                     "_id": f"lock:{name}",
                     "$or": [{"expires_at": {"$lt": now}}, {"owner": owner}],
                 },
-                {"$set": {"owner": owner, "expires_at": now + timedelta(minutes=minutes)}},
+                {
+                    "$set": {
+                        "owner": owner,
+                        "expires_at": now + timedelta(minutes=minutes),
+                    }
+                },
                 upsert=True,
             )
         except DuplicateKeyError:

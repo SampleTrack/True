@@ -60,9 +60,7 @@ async def render_private_results(
     session_id: str | None = None,
 ):
     if status_message is None:
-        status_message = await source_message.reply_text(
-            "<b>🔍 Searching…</b>"
-        )
+        status_message = await source_message.reply_text("<b>🔍 Searching…</b>")
 
     files, next_offset, total = await get_search_results(
         search_text,
@@ -72,9 +70,7 @@ async def render_private_results(
 
     if not files:
         if offset:
-            return await status_message.edit_text(
-                "No more files were found."
-            )
+            return await status_message.edit_text("No more files were found.")
 
         suggestions = await find_spell_suggestions(search_text)
         if suggestions:
@@ -167,10 +163,7 @@ async def render_private_results(
 
 
 @Client.on_message(
-    filters.private
-    & filters.incoming
-    & filters.text
-    & ~filters.regex(r"^[!/.,]")
+    filters.private & filters.incoming & filters.text & ~filters.regex(r"^[!/.,]")
 )
 async def private_search_handler(client, message):
     if not PM_SEARCH or not message.from_user:
@@ -189,9 +182,7 @@ async def private_search_handler(client, message):
             "not_authorised": "Private search is restricted.",
             "subscribe": "Join the required channel, then use /start again.",
         }
-        return await message.reply_text(
-            replies.get(reason, "Access denied.")
-        )
+        return await message.reply_text(replies.get(reason, "Access denied."))
 
     await db.upsert_user(
         message.from_user.id,
@@ -269,9 +260,7 @@ async def private_pagination(client, query):
     buttons.append(navigation)
 
     try:
-        await query.message.edit_reply_markup(
-            InlineKeyboardMarkup(buttons)
-        )
+        await query.message.edit_reply_markup(InlineKeyboardMarkup(buttons))
     except MessageNotModified:
         pass
     await query.answer()

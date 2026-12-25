@@ -45,7 +45,6 @@ from utils import (
     schedule_delete,
     search_gagala,
     send_file_to_user,
-    temp,
 )
 
 logger = logging.getLogger(__name__)
@@ -125,9 +124,7 @@ async def render_group_results(
     settings = await get_settings(source_message.chat.id)
 
     if status_message is None:
-        status_message = await source_message.reply_text(
-            "<b>🔍 Searching…</b>"
-        )
+        status_message = await source_message.reply_text("<b>🔍 Searching…</b>")
 
     files, next_offset, total = await get_search_results(
         query_text,
@@ -254,10 +251,36 @@ async def find_spell_suggestions(query_text: str) -> list[str]:
 
 
 @Client.on_message(
-    filters.group
-    & filters.incoming
-    & filters.text
-    & ~filters.regex(r"^[!/.,]")
+    filters.group & filters.incoming & (filters.forwarded | filters.media),
+    group=-1,
+)
+async def group_moderation_handler(client, message):
+    if not message.from_user:
+        return
+
+    if AUTH_GROUPS and message.chat.id not in AUTH_GROUPS:
+        return
+
+    settings = await get_settings(message.chat.id)
+    is_forwarded = bool(
+        message.forward_date or message.forward_from or message.forward_from_chat
+    )
+    should_delete = (is_forwarded and settings.get("delete_forwards", False)) or (
+        bool(message.media) and settings.get("delete_media", False)
+    )
+    if not should_delete:
+        return
+
+    if await is_chat_admin(client, message.chat.id, message.from_user.id):
+        return
+
+    if await bot_can_delete(client, message.chat.id):
+        await schedule_delete(message)
+        message.stop_propagation()
+
+
+@Client.on_message(
+    filters.group & filters.incoming & filters.text & ~filters.regex(r"^[!/.,]")
 )
 async def group_search_handler(client, message):
     if not GROUP_SEARCH or not message.from_user:
@@ -274,9 +297,7 @@ async def group_search_handler(client, message):
     )
     if not allowed:
         if reason == "maintenance":
-            reply = await message.reply_text(
-                "🛠 The bot is under maintenance."
-            )
+            reply = await message.reply_text("🛠 The bot is under maintenance.")
             if DELETE_DELAY:
                 await schedule_delete(reply, min(60, DELETE_DELAY))
         return
@@ -304,9 +325,8 @@ async def group_search_handler(client, message):
 
     if not user_is_admin:
         if URL_RE.search(text):
-            if (
-                settings.get("delete_links", True)
-                and await bot_can_delete(client, message.chat.id)
+            if settings.get("delete_links", True) and await bot_can_delete(
+                client, message.chat.id
             ):
                 await schedule_delete(message)
             return
@@ -398,9 +418,7 @@ async def group_pagination(client, query):
     buttons.append(navigation)
 
     try:
-        await query.message.edit_reply_markup(
-            InlineKeyboardMarkup(buttons)
-        )
+        await query.message.edit_reply_markup(InlineKeyboardMarkup(buttons))
     except MessageNotModified:
         pass
     await query.answer()
@@ -456,9 +474,7 @@ async def group_spell_callback(client, query):
     )
 
     total_pages = max(1, math.ceil(total / SEARCH_PAGE_SIZE))
-    navigation = [
-        InlineKeyboardButton("1/" + str(total_pages), callback_data="noop")
-    ]
+    navigation = [InlineKeyboardButton("1/" + str(total_pages), callback_data="noop")]
     if next_offset != "":
         navigation.append(
             InlineKeyboardButton(

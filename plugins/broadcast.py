@@ -1,7 +1,7 @@
 import logging
 import secrets
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from pymongo.errors import DuplicateKeyError
 from pyrogram import Client, filters
@@ -35,7 +35,7 @@ async def create_job(kind: str, admin_id: int) -> str:
             "admin_id": admin_id,
             "status": "running",
             "cancel_requested": False,
-            "created_at": datetime.now(timezone.utc),
+            "created_at": datetime.now(UTC),
         }
     )
     return job_id
@@ -113,9 +113,7 @@ async def run_broadcast(
         acquired = False
 
     if not acquired:
-        return await message.reply_text(
-            f"A {kind} broadcast is already running."
-        )
+        return await message.reply_text(f"A {kind} broadcast is already running.")
 
     job_id = await create_job(kind, message.from_user.id)
     status = await message.reply_text(
@@ -215,7 +213,7 @@ async def run_broadcast(
                     "sent": sent_count,
                     "failed": failed,
                     "pinned": pinned,
-                    "finished_at": datetime.now(timezone.utc),
+                    "finished_at": datetime.now(UTC),
                 }
             },
         )
@@ -236,10 +234,7 @@ async def run_broadcast(
         await db.release_lock(lock_name, owner)
 
 
-@Client.on_message(
-    filters.command("broadcast")
-    & filters.user(ADMINS)
-)
+@Client.on_message(filters.command("broadcast") & filters.user(ADMINS))
 async def user_broadcast(client, message):
     if not message.reply_to_message:
         return await message.reply_text(
@@ -253,10 +248,7 @@ async def user_broadcast(client, message):
     )
 
 
-@Client.on_message(
-    filters.command("groupbroadcast")
-    & filters.user(ADMINS)
-)
+@Client.on_message(filters.command("groupbroadcast") & filters.user(ADMINS))
 async def group_broadcast(client, message):
     if not message.reply_to_message:
         return await message.reply_text(
@@ -270,10 +262,7 @@ async def group_broadcast(client, message):
     )
 
 
-@Client.on_message(
-    filters.command("pinbroadcast")
-    & filters.user(ADMINS)
-)
+@Client.on_message(filters.command("pinbroadcast") & filters.user(ADMINS))
 async def pinned_group_broadcast(client, message):
     if not message.reply_to_message:
         return await message.reply_text(

@@ -28,14 +28,10 @@ async def manual_index(client, message):
         first_id = int(message.command[2])
         last_id = int(message.command[3])
     except ValueError:
-        return await message.reply_text(
-            "Channel ID and message IDs must be numeric."
-        )
+        return await message.reply_text("Channel ID and message IDs must be numeric.")
 
     if abs(last_id - first_id) > 20_000:
-        return await message.reply_text(
-            "Index at most 20,000 messages in one command."
-        )
+        return await message.reply_text("Index at most 20,000 messages in one command.")
 
     status = await message.reply_text("Indexing started…")
     scanned = 0
@@ -68,8 +64,10 @@ async def manual_index(client, message):
                 result = await index_message(source)
                 if result == "saved":
                     saved += 1
-                else:
+                elif result == "duplicate":
                     duplicate += 1
+                elif result:
+                    failed += 1
             except Exception:
                 failed += 1
                 logger.exception(

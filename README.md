@@ -39,4 +39,5 @@ source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
 
-cp .env.example .env
+# Export required environment variables (API_ID, API_HASH, BOT_TOKEN, DATABASE_URI, ADMINS, LOG_CHANNEL)
+python bot.py

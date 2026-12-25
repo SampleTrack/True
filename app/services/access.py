@@ -19,7 +19,23 @@ logger = logging.getLogger(__name__)
 
 SETTINGS_CACHE: TTLCache[int, dict[str, Any]] = TTLCache(maxsize=5_000, ttl=300)
 SPAM_CACHE: TTLCache[tuple[int, int], dict[str, Any]] = TTLCache(maxsize=50_000, ttl=120)
+_SEEN_USERS: TTLCache[int, bool] = TTLCache(maxsize=50_000, ttl=600)
+_SEEN_CHATS: TTLCache[int, bool] = TTLCache(maxsize=10_000, ttl=600)
 _ADMIN_CACHE: TTLCache[tuple[int, int | str], bool] | None = None
+
+
+async def touch_user(user_id: int, name: str | None) -> None:
+    if user_id in _SEEN_USERS:
+        return
+    _SEEN_USERS[user_id] = True
+    await db.upsert_user(user_id, name)
+
+
+async def touch_chat(chat_id: int, title: str | None, username: str | None = None) -> None:
+    if chat_id in _SEEN_CHATS:
+        return
+    _SEEN_CHATS[chat_id] = True
+    await db.upsert_chat(chat_id, title, username)
 
 
 def _admin_cache() -> TTLCache[tuple[int, int | str], bool]:

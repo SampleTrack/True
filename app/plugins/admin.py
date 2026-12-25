@@ -360,7 +360,13 @@ async def maintenance_command(client, message) -> None:
 
 @Client.on_message(filters.command("logs") & admin_only)
 async def logs_command(client, message) -> None:
-    await message.reply_text(
-        "Logs are written to stdout. Open your Render, Docker, or server "
-        "dashboard to view them. Secrets are not sent through Telegram."
-    )
+    from app.bot import get_recent_logs
+
+    content = get_recent_logs()
+    if not content:
+        await message.reply_text("No log entries recorded yet.")
+        return
+
+    data = io.BytesIO(content.encode("utf-8"))
+    data.name = "bot_logs.txt"
+    await message.reply_document(data, caption="Recent bot logs (last 500 lines)")

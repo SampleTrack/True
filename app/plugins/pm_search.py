@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 
@@ -16,8 +17,7 @@ from app.db.sessions import (
     get_search_session,
     store_spell_options,
 )
-from app.db.users import db
-from app.services.access import check_access
+from app.services.access import check_access, touch_user
 from app.services.deletion import schedule_delete
 from app.services.formatting import esc, normalise_query
 from app.services.search import (
@@ -48,6 +48,12 @@ IGNORE_TEXTS = frozenset(
 URL_RE = re.compile(r"(?i)\b(?:https?://|www\.|t\.me/|telegram\.me/)\S+")
 
 
+async def _send_or_edit(source_message, status_message, text: str, reply_markup=None):
+    if status_message is not None:
+        return await status_message.edit_text(text, reply_markup=reply_markup)
+    return await source_message.reply_text(text, reply_markup=reply_markup)
+
+
 async def render_private_results(
     client,
     source_message,
@@ -58,9 +64,6 @@ async def render_private_results(
     session_id: str | None = None,
 ) -> None:
     cfg = get_settings()
-    if status_message is None:
-        status_message = await source_message.reply_text("<b>🔍 Searching…</b>")
-
     files, next_offset, total = await get_search_results(
         search_text,
         max_results=cfg.search_page_size,
@@ -69,7 +72,7 @@ async def render_private_results(
 
     if not files:
         if offset:
-            await status_message.edit_text("No more files were found.")
+            await _send_or_edit(source_message, status_message, "No more files were found.")
             return
 
         suggestions = await find_spell_suggestions(search_text)
@@ -92,26 +95,35 @@ async def render_private_results(
             ]
             buttons.append([InlineKeyboardButton("Close", callback_data="close_result")])
 
-            await status_message.edit_text(
+            sent = await _send_or_edit(
+                source_message,
+                status_message,
                 "<b>No exact match.</b>\nDid you mean one of these?",
                 reply_markup=InlineKeyboardMarkup(buttons),
             )
             if cfg.delete_delay:
-                await schedule_delete(status_message, cfg.delete_delay)
+                await schedule_delete(sent, cfg.delete_delay)
             return
 
-        await status_message.edit_text(f"No files found for <code>{esc(search_text)}</code>.")
+        sent = await _send_or_edit(
+            source_message,
+            status_message,
+            f"No files found for <code>{esc(search_text)}</code>.",
+        )
         if cfg.delete_delay:
-            await schedule_delete(status_message, min(60, cfg.delete_delay))
+            await schedule_delete(sent, min(60, cfg.delete_delay))
         return
 
-    buttons = await build_file_buttons(files, single_button=True)
-
-    if not session_id:
-        session_id = await create_search_session(
-            user_id=source_message.from_user.id,
-            chat_id=source_message.chat.id,
-            query=search_text,
+    if session_id:
+        buttons = await build_file_buttons(files, single_button=True)
+    else:
+        buttons, session_id = await asyncio.gather(
+            build_file_buttons(files, single_button=True),
+            create_search_session(
+                user_id=source_message.from_user.id,
+                chat_id=source_message.chat.id,
+                query=search_text,
+            ),
         )
 
     buttons.append(
@@ -125,13 +137,15 @@ async def render_private_results(
         )
     )
 
-    await status_message.edit_text(
+    sent = await _send_or_edit(
+        source_message,
+        status_message,
         f"<b>Results for:</b> <code>{esc(search_text)}</code>\nFound: <code>{total}</code>",
         reply_markup=InlineKeyboardMarkup(buttons),
     )
 
     if cfg.delete_delay:
-        await schedule_delete(status_message, cfg.delete_delay)
+        await schedule_delete(sent, cfg.delete_delay)
 
 
 @Client.on_message(
@@ -140,6 +154,14 @@ async def render_private_results(
 async def private_search_handler(client, message) -> None:
     cfg = get_settings()
     if not cfg.pm_search or not message.from_user:
+        return
+
+    search_text = normalise_query(message.text, max_length=cfg.max_query_length)
+    if (
+        len(search_text) < 2
+        or search_text.casefold() in IGNORE_TEXTS
+        or URL_RE.search(search_text)
+    ):
         return
 
     allowed, reason = await check_access(
@@ -158,18 +180,10 @@ async def private_search_handler(client, message) -> None:
         await message.reply_text(replies.get(reason or "", "Access denied."))
         return
 
-    await db.upsert_user(
+    await touch_user(
         message.from_user.id,
         message.from_user.first_name or message.from_user.username,
     )
-
-    search_text = normalise_query(message.text, max_length=cfg.max_query_length)
-    if (
-        len(search_text) < 2
-        or search_text.casefold() in IGNORE_TEXTS
-        or URL_RE.search(search_text)
-    ):
-        return
 
     await render_private_results(client, message, search_text)
 

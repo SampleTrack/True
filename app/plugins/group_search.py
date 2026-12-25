@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 
@@ -17,13 +18,14 @@ from app.db.sessions import (
     resolve_file_ref,
     store_spell_options,
 )
-from app.db.users import db
 from app.services.access import (
     SPAM_CACHE,
     bot_can_delete,
     check_access,
     get_chat_settings,
     is_chat_admin,
+    touch_chat,
+    touch_user,
 )
 from app.services.deletion import schedule_delete
 from app.services.delivery import send_file_to_user
@@ -58,6 +60,12 @@ IGNORE_TEXTS = frozenset(
 URL_RE = re.compile(r"(?i)\b(?:https?://|www\.|t\.me/|telegram\.me/)\S+")
 
 
+async def _send_or_edit(source_message, status_message, text: str, reply_markup=None):
+    if status_message is not None:
+        return await status_message.edit_text(text, reply_markup=reply_markup)
+    return await source_message.reply_text(text, reply_markup=reply_markup)
+
+
 async def render_group_results(
     client,
     source_message,
@@ -68,21 +76,19 @@ async def render_group_results(
     session_id: str | None = None,
 ) -> None:
     cfg = get_settings()
-    settings = await get_chat_settings(source_message.chat.id)
-    auto_delete = bool(settings.get("auto_delete", True)) and cfg.delete_delay > 0
-
-    if status_message is None:
-        status_message = await source_message.reply_text("<b>🔍 Searching…</b>")
-
-    files, next_offset, total = await get_search_results(
-        query_text,
-        max_results=cfg.search_page_size,
-        offset=offset,
+    settings, (files, next_offset, total) = await asyncio.gather(
+        get_chat_settings(source_message.chat.id),
+        get_search_results(
+            query_text,
+            max_results=cfg.search_page_size,
+            offset=offset,
+        ),
     )
+    auto_delete = bool(settings.get("auto_delete", True)) and cfg.delete_delay > 0
 
     if not files:
         if offset:
-            await status_message.edit_text("No more files were found.")
+            await _send_or_edit(source_message, status_message, "No more files were found.")
             return
 
         if settings.get("spell_check", True):
@@ -104,26 +110,37 @@ async def render_group_results(
                     for index, suggestion in enumerate(suggestions)
                 ]
                 buttons.append([InlineKeyboardButton("Close", callback_data="close_result")])
-                await status_message.edit_text(
+                sent = await _send_or_edit(
+                    source_message,
+                    status_message,
                     "<b>No exact match.</b>\nDid you mean one of these?",
                     reply_markup=InlineKeyboardMarkup(buttons),
                 )
                 if auto_delete:
-                    await schedule_delete(status_message, cfg.delete_delay)
+                    await schedule_delete(sent, cfg.delete_delay)
                 return
 
-        await status_message.edit_text(f"No files found for <code>{esc(query_text)}</code>.")
+        sent = await _send_or_edit(
+            source_message,
+            status_message,
+            f"No files found for <code>{esc(query_text)}</code>.",
+        )
         if auto_delete:
-            await schedule_delete(status_message, min(60, cfg.delete_delay))
+            await schedule_delete(sent, min(60, cfg.delete_delay))
         return
 
-    buttons = await build_file_buttons(files, single_button=bool(settings.get("button", True)))
-
-    if not session_id:
-        session_id = await create_search_session(
-            user_id=source_message.from_user.id,
-            chat_id=source_message.chat.id,
-            query=query_text,
+    if session_id:
+        buttons = await build_file_buttons(
+            files, single_button=bool(settings.get("button", True))
+        )
+    else:
+        buttons, session_id = await asyncio.gather(
+            build_file_buttons(files, single_button=bool(settings.get("button", True))),
+            create_search_session(
+                user_id=source_message.from_user.id,
+                chat_id=source_message.chat.id,
+                query=query_text,
+            ),
         )
 
     buttons.append(
@@ -137,13 +154,15 @@ async def render_group_results(
         )
     )
 
-    await status_message.edit_text(
+    sent = await _send_or_edit(
+        source_message,
+        status_message,
         f"<b>Results for:</b> <code>{esc(query_text)}</code>\nFound: <code>{total}</code>",
         reply_markup=InlineKeyboardMarkup(buttons),
     )
 
     if auto_delete:
-        await schedule_delete(status_message, cfg.delete_delay)
+        await schedule_delete(sent, cfg.delete_delay)
     if cfg.delete_user_query and await bot_can_delete(client, source_message.chat.id):
         await schedule_delete(source_message, cfg.delete_delay if auto_delete else 0)
 
@@ -181,6 +200,10 @@ async def group_search_handler(client, message) -> None:
     if cfg.auth_groups and message.chat.id not in cfg.auth_groups:
         return
 
+    text = normalise_query(message.text, max_length=cfg.max_query_length)
+    if len(text) < 2 or text.casefold() in IGNORE_TEXTS:
+        return
+
     user_id = message.from_user.id
     allowed, reason = await check_access(client, user_id, require_subscription=False)
     if not allowed:
@@ -190,12 +213,10 @@ async def group_search_handler(client, message) -> None:
                 await schedule_delete(reply, min(60, cfg.delete_delay))
         return
 
-    await db.upsert_user(user_id, message.from_user.first_name or message.from_user.username)
-    await db.upsert_chat(message.chat.id, message.chat.title, message.chat.username)
-
-    text = normalise_query(message.text, max_length=cfg.max_query_length)
-    if len(text) < 2 or text.casefold() in IGNORE_TEXTS:
-        return
+    await asyncio.gather(
+        touch_user(user_id, message.from_user.first_name or message.from_user.username),
+        touch_chat(message.chat.id, message.chat.title, message.chat.username),
+    )
 
     settings = await get_chat_settings(message.chat.id)
     user_is_admin = await is_chat_admin(client, message.chat.id, user_id)

@@ -70,7 +70,9 @@ async def send_file_to_user(
         )
     except Exception as error:
         text = str(error).upper()
-        recoverable = "FILE_REFERENCE" in text or "FILE_ID_INVALID" in text
+        recoverable = (
+            "FILE_REFERENCE" in text or "FILE_ID_INVALID" in text or "MEDIA_EMPTY" in text
+        )
         if not recoverable or not file.source_chat_id or not file.source_message_id:
             raise
         source = await client.get_messages(file.source_chat_id, file.source_message_id)

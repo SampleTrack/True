@@ -57,6 +57,19 @@ async def create_file_ref(file_unique_id: str, ttl_minutes: int = 180) -> str:
     return key
 
 
+async def create_file_refs(file_unique_ids: list[str], ttl_minutes: int = 180) -> list[str]:
+    if not file_unique_ids:
+        return []
+    expires_at = _now() + timedelta(minutes=ttl_minutes)
+    keys = [secrets.token_urlsafe(8) for _ in file_unique_ids]
+    docs = [
+        {"_id": key, "file_unique_id": uid, "expires_at": expires_at}
+        for key, uid in zip(keys, file_unique_ids, strict=True)
+    ]
+    await _refs().insert_many(docs, ordered=False)
+    return keys
+
+
 async def resolve_file_ref(key: str) -> str | None:
     doc = await _refs().find_one({"_id": key})
     return doc.get("file_unique_id") if doc else None

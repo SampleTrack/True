@@ -41,9 +41,10 @@ class FileDoc:
 
     @classmethod
     def from_mongo(cls, raw: dict[str, Any]) -> FileDoc:
+        raw_id = str(raw["_id"])
         return cls(
-            file_unique_id=raw["_id"],
-            file_id=raw.get("file_id", ""),
+            file_unique_id=raw_id,
+            file_id=raw.get("file_id") or raw_id,
             file_name=raw.get("file_name") or "Unknown",
             file_size=int(raw.get("file_size") or 0),
             file_type=raw.get("file_type"),
@@ -166,16 +167,20 @@ async def get_search_results(
     if file_type:
         selector = {"$and": [selector, {"file_type": file_type}]}
 
+    import asyncio
+
     col = _collection()
     try:
-        total = await col.count_documents(selector, limit=settings.max_search_count)
         cursor = (
             col.find(selector)
             .sort("_id", ASCENDING)
             .skip(max(0, int(offset)))
             .limit(page_size)
         )
-        rows = await cursor.to_list(length=page_size)
+        rows, total = await asyncio.gather(
+            cursor.to_list(length=page_size),
+            col.count_documents(selector, limit=settings.max_search_count),
+        )
     except Exception:
         logger.exception("Search failed for query=%r", query)
         return [], "", 0

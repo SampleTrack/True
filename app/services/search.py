@@ -11,7 +11,7 @@ from pyrogram.types import InlineKeyboardButton
 
 from app.config import get_settings
 from app.db.media import FileDoc
-from app.db.sessions import create_file_ref
+from app.db.sessions import create_file_refs
 from app.services.formatting import button_label, get_size, normalise_query
 from app.services.http import get_http_session
 
@@ -23,9 +23,9 @@ async def build_file_buttons(
     *,
     single_button: bool = True,
 ) -> list[list[InlineKeyboardButton]]:
+    references = await create_file_refs([file.file_unique_id for file in files])
     rows: list[list[InlineKeyboardButton]] = []
-    for file in files:
-        reference = await create_file_ref(file.file_unique_id)
+    for file, reference in zip(files, references, strict=True):
         callback = f"file:{reference}"
         size_text = get_size(file.file_size)
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from collections import deque
 from datetime import timedelta
 
 from aiohttp import web
@@ -27,15 +28,38 @@ from app.texts import Templates
 from app.web import create_web_app
 
 logger = logging.getLogger("bot")
+_LOG_BUFFER: deque[str] = deque(maxlen=500)
+
+
+class _MemoryLogHandler(logging.Handler):
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            _LOG_BUFFER.append(self.format(record))
+        except Exception:
+            pass
+
+
+def get_recent_logs() -> str:
+    return "\n".join(_LOG_BUFFER)
 
 
 def configure_logging() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        stream=sys.stdout,
-        format="%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s",
+    fmt = logging.Formatter(
+        fmt="%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
+    stream_handler = logging.StreamHandler(sys.stdout)
+    stream_handler.setFormatter(fmt)
+
+    mem_handler = _MemoryLogHandler()
+    mem_handler.setFormatter(fmt)
+
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    root.handlers.clear()
+    root.addHandler(stream_handler)
+    root.addHandler(mem_handler)
+
     logging.getLogger("pyrogram").setLevel(logging.WARNING)
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
 

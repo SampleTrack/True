@@ -74,3 +74,34 @@ async def test_check_access_handles_bans_and_maintenance(monkeypatch):
         state.banned_users = orig_banned
         state.maintenance_mode = orig_maint
         get_settings.cache_clear()
+
+
+def test_legacy_file_doc_fallback_to_id():
+    from app.db.media import FileDoc
+
+    doc = FileDoc.from_mongo(
+        {"_id": "BQACAgUAAxkBAAI", "file_name": "Legacy.mkv", "file_size": 100}
+    )
+    assert doc.file_unique_id == "BQACAgUAAxkBAAI"
+    assert doc.file_id == "BQACAgUAAxkBAAI"
+
+    modern = FileDoc.from_mongo(
+        {
+            "_id": "AgAD_unique",
+            "file_id": "BQAC_file_id",
+            "file_name": "Modern.mkv",
+            "file_size": 200,
+        }
+    )
+    assert modern.file_unique_id == "AgAD_unique"
+    assert modern.file_id == "BQAC_file_id"
+
+
+def test_memory_log_buffer():
+    import logging
+
+    from app.bot import configure_logging, get_recent_logs
+
+    configure_logging()
+    logging.getLogger("test_logger").info("hello_log_buffer")
+    assert "hello_log_buffer" in get_recent_logs()

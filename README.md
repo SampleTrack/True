@@ -1,42 +1,48 @@
-True Telegram File Search Bot 5.1
+# True Telegram File Search Bot (v6.0)
 
-A Telegram bot that indexes documents, videos and audio from configured channels, searches them in groups, private messages and inline mode, and delivers files directly to users.
+A fast, modular Telegram bot (Pyrofork + Motor + aiohttp) that indexes documents, videos, and audio from configured channels, searches them in groups, private messages, and inline mode, and delivers files directly to users.
 
-What changed in 5.1
+## Architecture
 
-• File IDs are no longer stored inside callback data.
-• Callback and search sessions use MongoDB TTL collections.
-• Verification tokens are cryptographically secure, single-use and restart-safe.
-• Search input is Unicode-safe and escaped before regex use.
-• User/file text is escaped before Telegram HTML rendering.
-• Shortlink requests use verified HTTPS with strict timeouts.
-• User and group records use unique indexes and atomic upserts.
-• Media is deduplicated by Telegram file_unique_id.
-• Source chat/message IDs are stored for stale file-reference recovery.
-• Maintenance and manual indexing commands are included.
-• Broadcast cancellation is admin-only and stored in MongoDB.
-• The project uses stdout logging and real readiness checks.
-• The Render deployment model is a web service, not a worker.
+```text
+app/
+├── __init__.py          # Package version
+├── __main__.py          # `python -m app` entrypoint
+├── bot.py               # Bot lifecycle, daily report worker, HTTP server
+├── config.py            # Lazy-loaded, validated Settings dataclass
+├── state.py             # In-memory runtime state
+├── texts.py             # HTML message templates
+├── db/                  # MongoDB client, index helpers, media, sessions, users
+├── services/            # Access control, deletion worker, delivery, formatting, HTTP, search, verification
+├── plugins/             # Pyrogram handlers (commands, search, inline, indexing, broadcast, admin, settings)
+└── web/                 # aiohttp health & readiness endpoints (`/`, `/health/live`, `/health/ready`)
+```
 
-Requirements
+## Key Features
 
-• Python 3.11 or 3.12
-• MongoDB Atlas or self-hosted MongoDB
-• Telegram API ID and API hash
-• Telegram bot token
-• At least one admin user ID
-• A log channel where the bot is an admin
-• Source channels where the bot can read messages
+- **Channel Indexing**: Automatic indexing for `CHANNELS` plus `/index <chat_id> <first_id> <last_id>` with `FloodWait` handling and `file_unique_id` deduplication.
+- **Search Everywhere**: Group search, private message search, and inline mode (`@bot query | video`) with pagination and spell-check suggestions.
+- **Safe Callback & Session State**: Short-lived MongoDB TTL collections for callback refs, search sessions, and single-use SHA-256 verification tokens.
+- **Group Moderation & Settings**: Per-group `/settings` toggles for button layout, protected content, spell check, auto-delete, link deletion, forwarded message deletion, and media deletion.
+- **Admin & Broadcast Tools**: `/broadcast`, `/groupbroadcast`, `/pinbroadcast` with distributed MongoDB locks and cancellation; `/ban`, `/unban`, `/disable`, `/enable`, `/maintenance`, `/stats`, `/users`, `/chats`.
+- **Health Checks**: `/health/live` and `/health/ready` (verifies Telegram connection and MongoDB ping).
 
-Installation
+## Quick Start
 
-git clone -b web-5.0 https://github.com/SampleTrack/True.git
-cd True
-
+```bash
 python -m venv .venv
 source .venv/bin/activate
-
-pip install --upgrade pip
-pip install -r requirements.txt
-
+pip install --upgrade pip && pip install -r requirements.txt
 cp .env.example .env
+# Edit .env with your credentials, then:
+python -m app
+```
+
+## Development & Checks
+
+```bash
+python -m compileall -q app main.py tests
+ruff check .
+ruff format --check .
+pytest -q
+```

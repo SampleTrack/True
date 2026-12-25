@@ -1,9 +1,6 @@
 import re
 
-from database.ia_filterdb import (
-    build_search_regex,
-    normalise_query,
-)
+from app.db.media import build_search_regex, normalise_query
 
 
 def test_normalise_query_keeps_unicode():

@@ -1,5 +1,5 @@
-from database.ia_filterdb import FileDoc
-from utils import (
+from app.db.media import FileDoc
+from app.services.formatting import (
     button_label,
     esc,
     format_file_caption,
@@ -23,13 +23,15 @@ def test_html_escaping():
 
 
 def test_caption_values_are_escaped():
-    caption = format_file_caption(
-        "{file_name}\n{file_caption}",
-        sample_file(),
-    )
+    caption = format_file_caption("{file_name}\n{file_caption}", sample_file())
     assert "<Final>" not in caption
     assert "&lt;Final&gt;" in caption
     assert "<b>unsafe" not in caption
+
+
+def test_caption_falls_back_on_bad_template():
+    caption = format_file_caption("{unknown_field}", sample_file())
+    assert "<code>Movie &lt;Final&gt; &amp; Extras.mkv</code>" == caption
 
 
 def test_button_label_is_bounded():

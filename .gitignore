@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.Python
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+
+# Tooling & caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Pyrogram session files & logs
+*.session
+*.session-journal
+*.log

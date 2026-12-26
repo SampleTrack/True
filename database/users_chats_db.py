@@ -1,7 +1,9 @@
+import logging
 import time as _time
 from datetime import datetime, timedelta
 import motor.motor_asyncio
 import pytz
+from pymongo.errors import OperationFailure
 from info import (
     DATABASE_NAME,
     DATABASE_URI,
@@ -13,6 +15,7 @@ from info import (
     PROTECT_CONTENT,
 )
 
+logger = logging.getLogger(__name__)
 IST = pytz.timezone('Asia/Kolkata')
 ACTIVITY_CACHE_TTL = 300  # 5 minutes in seconds
 
@@ -33,15 +36,37 @@ class Database:
         self.grp = self.db.groups
         self._last_seen = {}
 
+    async def _ensure_collection_indexes(self, col, specs):
+        existing_info = await col.index_information()
+        existing_prefixes = {
+            tuple(info.get("key", ()))[:1]
+            for info in existing_info.values()
+            if info.get("key")
+        }
+        for field, kwargs in specs:
+            if ((field, 1),) in existing_prefixes:
+                continue
+            try:
+                await col.create_index(field, **kwargs)
+            except OperationFailure as e:
+                if e.code in (85, 86, 11000):
+                    logger.warning(f"Skipping index creation on {col.name}.{field}: {e}")
+                else:
+                    raise
+
     async def ensure_indexes(self):
         """Create indexes to avoid full collection scans."""
-        await self.col.create_index("id", unique=True)
-        await self.col.create_index("timestamp")
-        await self.col.create_index("last_active")
-        await self.col.create_index("ban_status.is_banned")
-        await self.grp.create_index("id", unique=True)
-        await self.grp.create_index("timestamp")
-        await self.grp.create_index("chat_status.is_disabled")
+        await self._ensure_collection_indexes(self.col, [
+            ("id", {"unique": True}),
+            ("timestamp", {}),
+            ("last_active", {}),
+            ("ban_status.is_banned", {}),
+        ])
+        await self._ensure_collection_indexes(self.grp, [
+            ("id", {"unique": True}),
+            ("timestamp", {}),
+            ("chat_status.is_disabled", {}),
+        ])
 
     def new_user(self, id, name):
         now = ist_now()

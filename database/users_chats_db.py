@@ -1,52 +1,99 @@
-import pytz
-from datetime import date, datetime, timedelta
+import time as _time
+from datetime import datetime, timedelta
 import motor.motor_asyncio
-from info import DATABASE_NAME, DATABASE_URI, AUTO_DELETE, MELCOW_NEW_USERS, P_TTI_SHOW_OFF, SINGLE_BUTTON, SPELL_CHECK_REPLY, PROTECT_CONTENT
+import pytz
+from info import (
+    DATABASE_NAME,
+    DATABASE_URI,
+    AUTO_DELETE,
+    MELCOW_NEW_USERS,
+    P_TTI_SHOW_OFF,
+    SINGLE_BUTTON,
+    SPELL_CHECK_REPLY,
+    PROTECT_CONTENT,
+)
+
+IST = pytz.timezone('Asia/Kolkata')
+ACTIVITY_CACHE_TTL = 300  # 5 minutes in seconds
+
+# Shared MongoDB client across users_chats_db and ia_filterdb
+mongo_client = motor.motor_asyncio.AsyncIOMotorClient(DATABASE_URI)
+
+
+def ist_now() -> datetime:
+    return datetime.now(IST)
+
 
 class Database:
-    
-    def __init__(self, uri, database_name):
-        self._client = motor.motor_asyncio.AsyncIOMotorClient(uri)
+
+    def __init__(self, client, database_name):
+        self._client = client
         self.db = self._client[database_name]
         self.col = self.db.users
         self.grp = self.db.groups
+        self._last_seen = {}
+
+    async def ensure_indexes(self):
+        """Create indexes to avoid full collection scans."""
+        await self.col.create_index("id", unique=True)
+        await self.col.create_index("timestamp")
+        await self.col.create_index("last_active")
+        await self.col.create_index("ban_status.is_banned")
+        await self.grp.create_index("id", unique=True)
+        await self.grp.create_index("timestamp")
+        await self.grp.create_index("chat_status.is_disabled")
 
     def new_user(self, id, name):
-        tz = pytz.timezone('Asia/Kolkata')
+        now = ist_now()
         return dict(
-            id=id,
+            id=int(id),
             name=name,
             ban_status=dict(is_banned=False, ban_reason=""),
-            timestamp=datetime.now(tz)
+            timestamp=now,
+            last_active=now,
         )
 
     def new_group(self, id, title):
-        tz = pytz.timezone('Asia/Kolkata')
         return dict(
-            id=id,
+            id=int(id),
             title=title,
             chat_status=dict(is_disabled=False, reason=""),
-            timestamp=datetime.now(tz)
+            timestamp=ist_now(),
         )
-    
+
     async def track_user_activity(self, id, name):
-        """Track or update user activity timestamp."""
-        tz = pytz.timezone('Asia/Kolkata')
-        today = datetime.now(tz)
-        if not await self.is_user_exist(id):
-            user = self.new_user(id, name)
-            await self.col.insert_one(user)
-        else:
-            await self.col.update_one(
-                {"id": id},
-                {"$set": {"last_active": today}}
-            )
+        """Track or update user activity timestamp with in-memory throttling."""
+        uid = int(id)
+        now_mono = _time.monotonic()
+        last = self._last_seen.get(uid)
+        if last is not None and (now_mono - last) < ACTIVITY_CACHE_TTL:
+            return
+        # Cap cache size to prevent unbounded memory growth
+        if len(self._last_seen) > 10000:
+            cutoff = now_mono - ACTIVITY_CACHE_TTL
+            self._last_seen = {k: v for k, v in self._last_seen.items() if v > cutoff}
+        self._last_seen[uid] = now_mono
+
+        now = ist_now()
+        await self.col.update_one(
+            {"id": uid},
+            {
+                "$set": {"last_active": now},
+                "$setOnInsert": {
+                    "id": uid,
+                    "name": name,
+                    "ban_status": {"is_banned": False, "ban_reason": ""},
+                    "timestamp": now,
+                },
+            },
+            upsert=True,
+        )
 
     async def get_bot_status(self):
         """Get total users, active users, and active user percentage."""
-        tz = pytz.timezone('Asia/Kolkata')
-        today_start = tz.localize(datetime.combine(date.today(), datetime.min.time()))
-        today_end = tz.localize(datetime.combine(date.today(), datetime.max.time()))
+        today = ist_now().date()
+        today_start = IST.localize(datetime.combine(today, datetime.min.time()))
+        today_end = today_start + timedelta(days=1)
 
         total_users = await self.col.count_documents({})
         daily_active_users = await self.col.count_documents({
@@ -57,104 +104,108 @@ class Database:
         return {
             "total_users": total_users,
             "daily_active_users": daily_active_users,
-            "active_user_percentage": active_user_percentage
+            "active_user_percentage": active_user_percentage,
         }
-        
-    async def daily_users_count(self, today):
-        tz = pytz.timezone('Asia/Kolkata')
-        start = tz.localize(datetime.combine(today, datetime.min.time()))
-        end = tz.localize(datetime.combine(today, datetime.max.time()))
-        count = await self.col.count_documents({'timestamp': {'$gte': start, '$lt': end}})
-        return count
-    
-    async def daily_chats_count(self, today):
-        tz = pytz.timezone('Asia/Kolkata')
-        start = tz.localize(datetime.combine(today, datetime.min.time()))
-        end = tz.localize(datetime.combine(today, datetime.max.time()))
-        count = await self.grp.count_documents({'timestamp': {'$gte': start, '$lt': end}})
-        return count
 
-    async def save_chat_invite_link(self, chat_id, invite_link):
-        await self.grp.update_one({'id': int(chat_id)}, {'$set': {'invite_link': invite_link}})
-    
-    async def get_chat_invite_link(self, chat_id):
-        chat = await self.grp.find_one({'id': int(chat_id)})
-        if chat:
-            return chat.get('invite_link', None)
-        return None
+    async def daily_users_count(self, today):
+        start = IST.localize(datetime.combine(today, datetime.min.time()))
+        end = start + timedelta(days=1)
+        return await self.col.count_documents({'timestamp': {'$gte': start, '$lt': end}})
+
+    async def daily_chats_count(self, today):
+        start = IST.localize(datetime.combine(today, datetime.min.time()))
+        end = start + timedelta(days=1)
+        return await self.grp.count_documents({'timestamp': {'$gte': start, '$lt': end}})
 
     async def update_verification(self, id, date, time):
         status = {'date': str(date), 'time': str(time)}
         await self.col.update_one({'id': int(id)}, {'$set': {'verification_status': status}}, upsert=True)
-    
+
     async def get_verified(self, id):
         default = {'date': "1999-12-31", 'time': "23:59:59"}
-        user = await self.col.find_one({'id': int(id)})
+        user = await self.col.find_one({'id': int(id)}, {'verification_status': 1})
         if user:
             return user.get("verification_status", default)
         return default
-        
+
     async def add_user(self, id, name):
-        user = self.new_user(id, name)
-        await self.col.insert_one(user)
-    
+        uid = int(id)
+        now = ist_now()
+        await self.col.update_one(
+            {'id': uid},
+            {
+                '$setOnInsert': {
+                    'id': uid,
+                    'name': name,
+                    'ban_status': {'is_banned': False, 'ban_reason': ''},
+                    'timestamp': now,
+                    'last_active': now,
+                }
+            },
+            upsert=True,
+        )
+
     async def is_user_exist(self, id):
-        user = await self.col.find_one({'id': int(id)})
+        user = await self.col.find_one({'id': int(id)}, {'_id': 1})
         return bool(user)
-    
+
     async def total_users_count(self):
-        count = await self.col.count_documents({})
-        return count
-    
+        return await self.col.count_documents({})
+
     async def remove_ban(self, id):
         ban_status = dict(is_banned=False, ban_reason='')
-        await self.col.update_one({'id': id}, {'$set': {'ban_status': ban_status}})
-    
+        await self.col.update_one({'id': int(id)}, {'$set': {'ban_status': ban_status}})
+
     async def ban_user(self, user_id, ban_reason="No Reason"):
         ban_status = dict(is_banned=True, ban_reason=ban_reason)
-        await self.col.update_one({'id': user_id}, {'$set': {'ban_status': ban_status}})
+        await self.col.update_one({'id': int(user_id)}, {'$set': {'ban_status': ban_status}})
 
     async def get_ban_status(self, id):
         default = dict(is_banned=False, ban_reason='')
-        user = await self.col.find_one({'id': int(id)})
+        user = await self.col.find_one({'id': int(id)}, {'ban_status': 1})
         if not user:
             return default
         return user.get('ban_status', default)
 
     async def get_all_users(self):
         return self.col.find({})
-    
-    async def delete_user(self, user_id):
-        await self.col.delete_many({'id': int(user_id)})
 
     async def get_banned(self):
-        users = self.col.find({'ban_status.is_banned': True})
-        chats = self.grp.find({'chat_status.is_disabled': True})
-        b_chats = [chat['id'] async for chat in chats]
-        b_users = [user['id'] async for user in users]
+        users = self.col.find({'ban_status.is_banned': True}, {'id': 1})
+        chats = self.grp.find({'chat_status.is_disabled': True}, {'id': 1})
+        b_chats = {chat['id'] async for chat in chats}
+        b_users = {user['id'] async for user in users}
         return b_users, b_chats
-    
+
+    async def is_chat_exist(self, chat):
+        doc = await self.grp.find_one({'id': int(chat)}, {'_id': 1})
+        return bool(doc)
+
     async def add_chat(self, chat, title, username=None):
-        chat_doc = self.new_group(chat, title)
+        cid = int(chat)
+        chat_doc = self.new_group(cid, title)
         if username:
             chat_doc['username'] = username
-        await self.grp.insert_one(chat_doc)
-    
+        await self.grp.update_one(
+            {'id': cid},
+            {'$setOnInsert': chat_doc},
+            upsert=True,
+        )
+
     async def get_chat(self, chat):
-        chat = await self.grp.find_one({'id': int(chat)})
-        return False if not chat else chat.get('chat_status')
-    
+        doc = await self.grp.find_one({'id': int(chat)}, {'chat_status': 1})
+        return False if not doc else doc.get('chat_status', {'is_disabled': False, 'reason': ''})
+
     async def total_chat_count(self):
-        count = await self.grp.count_documents({})
-        return count
-    
+        return await self.grp.count_documents({})
+
     async def re_enable_chat(self, id):
         chat_status = dict(is_disabled=False, reason="")
         await self.grp.update_one({'id': int(id)}, {'$set': {'chat_status': chat_status}})
-        
+
     async def update_settings(self, id, settings):
         await self.grp.update_one({'id': int(id)}, {'$set': {'settings': settings}})
-        
+
     async def get_settings(self, id):
         default = {
             'button': SINGLE_BUTTON,
@@ -162,30 +213,25 @@ class Database:
             'file_secure': PROTECT_CONTENT,
             'spell_check': SPELL_CHECK_REPLY,
             'welcome': MELCOW_NEW_USERS,
-            'auto_delete': AUTO_DELETE
+            'auto_delete': AUTO_DELETE,
         }
-        chat = await self.grp.find_one({'id': int(id)})
+        chat = await self.grp.find_one({'id': int(id)}, {'settings': 1})
         if chat:
-            saved_settings = chat.get('settings', default)
-            for key, value in default.items():
-                if key not in saved_settings:
-                    saved_settings[key] = value
-            return saved_settings
+            saved_settings = chat.get('settings', {}) or {}
+            merged = dict(default)
+            merged.update(saved_settings)
+            return merged
         return default
-    
+
     async def disable_chat(self, chat, reason="No Reason"):
         chat_status = dict(is_disabled=True, reason=reason)
         await self.grp.update_one({'id': int(chat)}, {'$set': {'chat_status': chat_status}})
-    
+
     async def get_all_chats(self):
         return self.grp.find({})
 
-    async def delete_chat(self, chat):
-        await self.grp.delete_many({'id': int(chat)})
-        
     async def get_db_size(self):
         return (await self.db.command("dbstats"))['dataSize']
 
-    
 
-db = Database(DATABASE_URI, DATABASE_NAME)
+db = Database(mongo_client, DATABASE_NAME)

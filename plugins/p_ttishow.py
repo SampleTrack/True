@@ -1,17 +1,16 @@
-import random
-from pyrogram import Client, filters, enums
-from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+import os
+
+from pyrogram import Client, enums, filters
+from pyrogram.errors import ChatAdminRequired
 from pyrogram.errors.exceptions.bad_request_400 import MessageTooLong, PeerIdInvalid
-from info import ADMINS, LOG_CHANNEL, SUPPORT_CHAT, UPDATE_CHANNEL, MELCOW_NEW_USERS, MELCOW_PIC
-from database.users_chats_db import db
-from database.ia_filterdb import Media
-from utils import get_size, temp, get_settings, update_verify_status, save_group_settings
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
 from Script import script
-import time
-from datetime import datetime, timedelta, date, time # Use this exclusively
-from pyrogram.errors import ChatAdminRequired, ChannelPrivate
-import asyncio
-import pytz
+from database.ia_filterdb import Media
+from database.users_chats_db import db, ist_now
+from info import ADMINS, LOG_CHANNEL, SUPPORT_CHAT
+from utils import get_size, temp
+
 
 @Client.on_message(filters.new_chat_members & filters.group)
 async def save_group(bot, message):
@@ -21,59 +20,49 @@ async def save_group(bot, message):
     if temp.ME not in new_members:
         return
 
-    # Save new group if it doesn't exist
-    if not await db.get_chat(message.chat.id):
-        tz = pytz.timezone("Asia/Kolkata")
-        now = datetime.now(tz)
-
-        current_time = now.strftime("%I:%M:%S %p")
-        today = now.date()
-
-        total_members = await bot.get_chat_members_count(message.chat.id)
-        total_chats = await db.total_chat_count() + 1
-        daily_chats = await db.daily_chats_count(today) + 1
-
-        referrer = (
-            message.from_user.mention
-            if message.from_user
-            else "Anonymous"
-        )
-
-        await bot.send_message(
-            LOG_CHANNEL,
-            script.LOG_TEXT_G.format(
-                a=message.chat.title,
-                b=message.chat.id,
-                c=message.chat.username,
-                d=total_members,
-                e=total_chats,
-                f=daily_chats,
-                g=str(today),
-                h=current_time,
-                i=referrer,
-                j=temp.U_NAME,
-            ),
-        )
-
+    if not await db.is_chat_exist(message.chat.id):
         await db.add_chat(
             message.chat.id,
             message.chat.title,
             message.chat.username,
         )
 
+        now = ist_now()
+        current_time = now.strftime("%I:%M:%S %p")
+        today = now.date()
+
+        try:
+            total_members = await bot.get_chat_members_count(message.chat.id)
+        except Exception:
+            total_members = 0
+        total_chats = await db.total_chat_count()
+        daily_chats = await db.daily_chats_count(today)
+
+        referrer = message.from_user.mention if message.from_user else "Anonymous"
+
+        if LOG_CHANNEL:
+            try:
+                await bot.send_message(
+                    LOG_CHANNEL,
+                    script.LOG_TEXT_G.format(
+                        a=message.chat.title,
+                        b=message.chat.id,
+                        c=message.chat.username or "N/A",
+                        d=total_members,
+                        e=total_chats,
+                        f=daily_chats,
+                        g=str(today),
+                        h=current_time,
+                        i=referrer,
+                        j=temp.U_NAME,
+                    ),
+                )
+            except Exception:
+                pass
+
     # Leave banned groups
     if message.chat.id in temp.BANNED_CHATS:
-        buttons = InlineKeyboardMarkup(
-            [
-                [
-                    InlineKeyboardButton(
-                        "Support",
-                        url=SUPPORT_CHAT,
-                    )
-                ]
-            ]
-        )
-
+        buttons = InlineKeyboardMarkup([[InlineKeyboardButton("Support", url=SUPPORT_CHAT)]])
         sent = await message.reply(
             "<b>CHAT NOT ALLOWED 🐞\n\n"
             "My admins have restricted me from working here! "
@@ -81,14 +70,13 @@ async def save_group(bot, message):
             reply_markup=buttons,
             parse_mode=enums.ParseMode.HTML,
         )
-
         try:
             await sent.pin()
         except Exception:
             pass
-
         await bot.leave_chat(message.chat.id)
-        
+
+
 @Client.on_message(filters.command('leave') & filters.user(ADMINS))
 async def leave_a_chat(bot, message):
     if len(message.command) == 1:
@@ -96,17 +84,14 @@ async def leave_a_chat(bot, message):
     chat = message.command[1]
     try:
         chat = int(chat)
-    except:
-        chat = chat
+    except ValueError:
+        pass
     try:
-        buttons = [[
-            InlineKeyboardButton('Support', url=SUPPORT_CHAT)
-        ]]
-        reply_markup=InlineKeyboardMarkup(buttons)
+        buttons = [[InlineKeyboardButton('Support', url=SUPPORT_CHAT)]]
         await bot.send_message(
             chat_id=chat,
             text='<b>Hello Friends, \nMy admin has told me to leave from group so i go! If you wanna add me again contact my support group.</b>',
-            reply_markup=reply_markup,
+            reply_markup=InlineKeyboardMarkup(buttons),
         )
         await bot.leave_chat(chat)
         await message.reply(f"left the chat `{chat}`")
@@ -118,34 +103,28 @@ async def leave_a_chat(bot, message):
 async def disable_chat(bot, message):
     if len(message.command) == 1:
         return await message.reply('Give me a chat id')
-    r = message.text.split(None)
-    if len(r) > 2:
-        reason = message.text.split(None, 2)[2]
-        chat = message.text.split(None, 2)[1]
-    else:
-        chat = message.command[1]
-        reason = "No reason Provided"
+    r = message.text.split(None, 2)
+    chat = r[1]
+    reason = r[2] if len(r) > 2 else "No reason Provided"
     try:
         chat_ = int(chat)
-    except:
+    except ValueError:
         return await message.reply('Give Me A Valid Chat ID')
-    cha_t = await db.get_chat(int(chat_))
+    cha_t = await db.get_chat(chat_)
     if not cha_t:
         return await message.reply("Chat Not Found In DB")
     if cha_t['is_disabled']:
         return await message.reply(f"This chat is already disabled:\nReason-<code> {cha_t['reason']} </code>")
-    await db.disable_chat(int(chat_), reason)
-    temp.BANNED_CHATS.append(int(chat_))
+    await db.disable_chat(chat_, reason)
+    temp.BANNED_CHATS.add(chat_)
     await message.reply('Chat Successfully Disabled')
     try:
-        buttons = [[
-            InlineKeyboardButton('Support', url=SUPPORT_CHAT)
-        ]]
-        reply_markup=InlineKeyboardMarkup(buttons)
+        buttons = [[InlineKeyboardButton('Support', url=SUPPORT_CHAT)]]
         await bot.send_message(
-            chat_id=chat_, 
+            chat_id=chat_,
             text=f'<b>Hello Friends, \nMy admin has told me to leave from group so i go! If you wanna add me again contact my support group.</b> \nReason : <code>{reason}</code>',
-            reply_markup=reply_markup)
+            reply_markup=InlineKeyboardMarkup(buttons),
+        )
         await bot.leave_chat(chat_)
     except Exception as e:
         await message.reply(f"Error - {e}")
@@ -155,42 +134,38 @@ async def disable_chat(bot, message):
 async def re_enable_chat(bot, message):
     if len(message.command) == 1:
         return await message.reply('Give me a chat id')
-    chat = message.command[1]
     try:
-        chat_ = int(chat)
-    except:
+        chat_ = int(message.command[1])
+    except ValueError:
         return await message.reply('Give Me A Valid Chat ID')
-    sts = await db.get_chat(int(chat))
+    sts = await db.get_chat(chat_)
     if not sts:
         return await message.reply("Chat Not Found In DB !")
     if not sts.get('is_disabled'):
         return await message.reply('This chat is not yet disabled.')
-    await db.re_enable_chat(int(chat_))
-    temp.BANNED_CHATS.remove(int(chat_))
+    await db.re_enable_chat(chat_)
+    temp.BANNED_CHATS.discard(chat_)
     await message.reply("Chat Successfully re-enabled")
 
 
-@Client.on_message(filters.command('stats') & filters.incoming)
+@Client.on_message(filters.command('stats') & filters.user(ADMINS))
 async def get_ststs(bot, message):
     rju = await message.reply('Fetching stats..')
     total_users = await db.total_users_count()
     totl_chats = await db.total_chat_count()
     files = await Media.count_documents()
     size = await db.get_db_size()
-    free = 536870912 - size
-    size = get_size(size)
-    free = get_size(free)
-    await rju.edit(script.STATUS_TXT.format(files, total_users, totl_chats, size, free))
+    free = max(0, 536870912 - size)
+    await rju.edit(script.STATUS_TXT.format(files, total_users, totl_chats, get_size(size), get_size(free)))
 
 
 @Client.on_message(filters.command('invite') & filters.user(ADMINS))
 async def gen_invite(bot, message):
     if len(message.command) == 1:
         return await message.reply('Give me a chat id')
-    chat = message.command[1]
     try:
-        chat = int(chat)
-    except:
+        chat = int(message.command[1])
+    except ValueError:
         return await message.reply('Give Me A Valid Chat ID')
     try:
         link = await bot.create_chat_invite_link(chat)
@@ -205,64 +180,53 @@ async def gen_invite(bot, message):
 async def ban_a_user(bot, message):
     if len(message.command) == 1:
         return await message.reply('Give me a user id / username')
-    r = message.text.split(None)
-    if len(r) > 2:
-        reason = message.text.split(None, 2)[2]
-        chat = message.text.split(None, 2)[1]
-    else:
-        chat = message.command[1]
-        reason = "No reason Provided"
+    r = message.text.split(None, 2)
+    chat = r[1]
+    reason = r[2] if len(r) > 2 else "No reason Provided"
     try:
         chat = int(chat)
-    except:
+    except ValueError:
         pass
     try:
         k = await bot.get_users(chat)
     except PeerIdInvalid:
-        return await message.reply("This is an invalid user, make sure ia have met him before.")
+        return await message.reply("This is an invalid user, make sure i have met him before.")
     except IndexError:
         return await message.reply("This might be a channel, make sure its a user.")
     except Exception as e:
         return await message.reply(f'Error - {e}')
-    else:
-        jar = await db.get_ban_status(k.id)
-        if jar['is_banned']:
-            return await message.reply(f"{k.mention} is already banned\nReason: {jar['ban_reason']}")
-        await db.ban_user(k.id, reason)
-        temp.BANNED_USERS.append(k.id)
-        await message.reply(f"Successfully banned {k.mention}")
+    jar = await db.get_ban_status(k.id)
+    if jar['is_banned']:
+        return await message.reply(f"{k.mention} is already banned\nReason: {jar['ban_reason']}")
+    await db.ban_user(k.id, reason)
+    temp.BANNED_USERS.add(k.id)
+    await message.reply(f"Successfully banned {k.mention}")
 
 
 @Client.on_message(filters.command('unban') & filters.user(ADMINS))
 async def unban_a_user(bot, message):
     if len(message.command) == 1:
         return await message.reply('Give me a user id / username')
-    r = message.text.split(None)
-    if len(r) > 2:
-        reason = message.text.split(None, 2)[2]
-        chat = message.text.split(None, 2)[1]
-    else:
-        chat = message.command[1]
-        reason = "No reason Provided"
+    r = message.text.split(None, 2)
+    chat = r[1]
     try:
         chat = int(chat)
-    except:
+    except ValueError:
         pass
     try:
         k = await bot.get_users(chat)
     except PeerIdInvalid:
-        return await message.reply("This is an invalid user, make sure ia have met him before.")
+        return await message.reply("This is an invalid user, make sure i have met him before.")
     except IndexError:
-        return await message.reply("Thismight be a channel, make sure its a user.")
+        return await message.reply("This might be a channel, make sure its a user.")
     except Exception as e:
         return await message.reply(f'Error - {e}')
-    else:
-        jar = await db.get_ban_status(k.id)
-        if not jar['is_banned']:
-            return await message.reply(f"{k.mention} is not yet banned.")
-        await db.remove_ban(k.id)
-        temp.BANNED_USERS.remove(k.id)
-        await message.reply(f"Successfully unbanned {k.mention}")
+    jar = await db.get_ban_status(k.id)
+    if not jar['is_banned']:
+        return await message.reply(f"{k.mention} is not yet banned.")
+    await db.remove_ban(k.id)
+    temp.BANNED_USERS.discard(k.id)
+    await message.reply(f"Successfully unbanned {k.mention}")
 
 
 @Client.on_message(filters.command('users') & filters.user(ADMINS))
@@ -271,16 +235,21 @@ async def list_users(bot, message):
     users = await db.get_all_users()
     out = "Users Saved In DB Are:\n\n"
     async for user in users:
-        out += f"<a href=tg://user?id={user['id']}>{user['name']}</a>"
-        if user['ban_status']['is_banned']:
+        out += f"<a href=tg://user?id={user['id']}>{user.get('name', 'User')}</a>"
+        if user.get('ban_status', {}).get('is_banned'):
             out += '( Banned User )'
         out += '\n'
     try:
         await raju.edit_text(out)
     except MessageTooLong:
-        with open('users.txt', 'w+') as outfile:
-            outfile.write(out)
-        await message.reply_document('users.txt', caption="List Of Users")
+        path = 'users.txt'
+        try:
+            with open(path, 'w+', encoding='utf-8') as outfile:
+                outfile.write(out)
+            await message.reply_document(path, caption="List Of Users")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
 
 
 @Client.on_message(filters.command('chats') & filters.user(ADMINS))
@@ -289,14 +258,18 @@ async def list_chats(bot, message):
     chats = await db.get_all_chats()
     out = "Chats Saved In DB Are:\n\n"
     async for chat in chats:
-        out += f"**Title:** `{chat['title']}`\n**- ID:** `{chat['id']}`"
-        if chat['chat_status']['is_disabled']:
+        out += f"**Title:** `{chat.get('title', 'Unknown')}`\n**- ID:** `{chat['id']}`"
+        if chat.get('chat_status', {}).get('is_disabled'):
             out += '( Disabled Chat )'
         out += '\n'
     try:
         await raju.edit_text(out)
     except MessageTooLong:
-        with open('chats.txt', 'w+') as outfile:
-            outfile.write(out)
-        await message.reply_document('chats.txt', caption="List Of Chats")
-        
+        path = 'chats.txt'
+        try:
+            with open(path, 'w+', encoding='utf-8') as outfile:
+                outfile.write(out)
+            await message.reply_document(path, caption="List Of Chats")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)

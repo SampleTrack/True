@@ -1,103 +1,211 @@
-import logging
-from pyrogram.errors import InputUserDeactivated, UserNotParticipant, FloodWait, UserIsBlocked, PeerIdInvalid
-from info import AUTH_CHANNEL, MAX_LIST_ELM, LOG_CHANNEL
 import asyncio
-import string
-import aiohttp
-from pyrogram.types import Message, InlineKeyboardButton
-from pyrogram import enums
-from typing import Union
-import random 
+import logging
+import random
 import re
-import pytz
-from Script import script 
-from datetime import datetime, timedelta, date, time
-from typing import List
-from database.users_chats_db import db
-from bs4 import BeautifulSoup
+import string
+import time as _time
+from collections import OrderedDict
+from datetime import datetime, timedelta
+from typing import Optional
 
+import aiohttp
+from bs4 import BeautifulSoup
+from pyrogram import enums
+from pyrogram.errors import UserNotParticipant
+
+from Script import script
+from database.users_chats_db import IST, db, ist_now
+from info import AUTH_CHANNEL, LOG_CHANNEL
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-TOKENS = {}
-VERIFIED = {}
-URLINK = {}
-BANNED = {}
-SMART_OPEN = '\u201c'
-SMART_CLOSE = '\u201d'
-START_CHAR = ('\'', '"', SMART_OPEN)
+
+class TTLCache:
+    """Bounded in-memory TTL cache backed by OrderedDict (no external deps)."""
+
+    def __init__(self, maxsize: int = 1000, ttl: int = 600):
+        self.maxsize = maxsize
+        self.ttl = ttl
+        self._store = OrderedDict()
+
+    def _evict_expired(self, now: float):
+        expired = [k for k, (_, exp) in self._store.items() if exp <= now]
+        for k in expired:
+            self._store.pop(k, None)
+
+    def get(self, key, default=None):
+        item = self._store.get(key)
+        if item is None:
+            return default
+        value, exp = item
+        if exp <= _time.monotonic():
+            self._store.pop(key, None)
+            return default
+        self._store.move_to_end(key)
+        return value
+
+    def __setitem__(self, key, value):
+        now = _time.monotonic()
+        if key in self._store:
+            self._store.move_to_end(key)
+        self._store[key] = (value, now + self.ttl)
+        if len(self._store) > self.maxsize:
+            self._evict_expired(now)
+            while len(self._store) > self.maxsize:
+                self._store.popitem(last=False)
+
+    def __contains__(self, key):
+        return self.get(key) is not None
+
+    def pop(self, key, default=None):
+        item = self._store.pop(key, None)
+        if item is None:
+            return default
+        value, exp = item
+        if exp <= _time.monotonic():
+            return default
+        return value
+
+
+TOKENS = TTLCache(maxsize=5000, ttl=12 * 3600)
+
+LANGUAGE_ALERTS = {
+    "hin": "कॉपीराइट के कारण फ़ाइल 10 मिनट में डिलीट हो जाएगी, इसे Saved Messages में सुरक्षित करें!",
+    "mar": "कॉपीराइट मुळे ही फाइल 10 मिनिटांत डिलिट केली जाईल, Saved Messages मध्ये पाठवून डाउनलोड करा.",
+    "tel": "కాపీరైట్ కారణంగా ఈ ఫైల్ 10 నిమిషాల్లో తొలగిపోతుంది, సేవ్డ్ సందేశాలలో పంపించండి!",
+}
+
+_SPELL_CLEAN_RE = re.compile(
+    r"\b(pl(i|e)*?(s|z+|ease|se|ese)|((send|snd|giv(e)?|gib)(\sme)?)|movie(s)?|new|latest|"
+    r"br((o|u)h?)*|h(e|a)?(l)*(o)*|file|find|full\smovie|any(one)|with\ssubtitle(s)?)",
+    re.IGNORECASE,
+)
+_SPELL_SITE_RE = re.compile(r".*(imdb|wikipedia).*", re.IGNORECASE)
+_SPELL_STRIP_RE = re.compile(
+    r'\b(\-([a-zA-Z-\s])\-\simdb|(\-\s)?imdb|(\-\s)?wikipedia|\(|\)|\-|reviews|full|all|episode(s)?|film|movie|series)',
+    re.IGNORECASE,
+)
+
+_http_session: Optional[aiohttp.ClientSession] = None
+
 
 class temp(object):
-    BANNED_USERS = []
-    BANNED_CHATS = []
+    BANNED_USERS = set()
+    BANNED_CHATS = set()
     ME = None
-    CURRENT = 0
-    CANCEL = False
-    MELCOW = {}
     U_NAME = None
     B_NAME = None
     USERS_CANCEL = False
-    GROUPS_CANCEL = False 
-    SETTINGS = {}
-    VERIFY = {}
-    VERIFY_PERIOD = {}
-    ACTIVE_URL = {}
-    TOKEN_ACCEPTED = {}
-    STORE_ID = {}
-    MAINTENANCE_MODE = False
-    
+    GROUPS_CANCEL = False
+    SETTINGS = TTLCache(maxsize=1000, ttl=3600)
+    VERIFY = TTLCache(maxsize=5000, ttl=12 * 3600)
+
+
+async def get_http_session() -> aiohttp.ClientSession:
+    """Return a shared aiohttp session with a sensible timeout."""
+    global _http_session
+    if _http_session is None or _http_session.closed:
+        _http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10))
+    return _http_session
+
+
+async def close_http_session():
+    """Close the shared aiohttp session cleanly on shutdown."""
+    global _http_session
+    if _http_session is not None and not _http_session.closed:
+        await _http_session.close()
+        _http_session = None
+
+
+async def safe_delete(message, delay: int = 0):
+    """Safely delete a message after an optional delay."""
+    if message is None:
+        return
+    if delay > 0:
+        await asyncio.sleep(delay)
+    try:
+        await message.delete()
+    except Exception:
+        pass
+
+
+async def _ensure_user_doc(user):
+    """Insert user doc if missing without issuing extra Telegram API calls."""
+    if not await db.is_user_exist(user.id):
+        await db.add_user(user.id, user.first_name or "User")
+
+
 async def add_new_user(client, user):
-    tz = pytz.timezone('Asia/Kolkata')
-    now = datetime.now(tz)
+    now = ist_now()
     today = now.date()
     time_str = now.strftime('%I:%M:%S %p')
+    await db.add_user(user.id, user.first_name or "User")
     total_users = await db.total_users_count()
     daily_users = await db.daily_users_count(today)
-    await db.add_user(user.id, user.first_name)
-    await client.send_message(LOG_CHANNEL, script.LOG_TEXT_P.format(
-        a=user.id, b=user.mention, c=user.username,
-        d=total_users, e=daily_users, f=str(today), g=time_str, h=temp.U_NAME
-    ))
+    username = f"@{user.username}" if user.username else "N/A"
+    try:
+        await client.send_message(
+            LOG_CHANNEL,
+            script.LOG_TEXT_P.format(
+                a=user.id,
+                b=user.mention,
+                c=username,
+                d=total_users,
+                e=daily_users,
+                f=str(today),
+                g=time_str,
+                h=temp.U_NAME,
+            ),
+        )
+    except Exception as e:
+        logger.warning(f"Failed to send new user log: {e}")
 
-def extract_commands(file_path):
-    commands = []
-    with open(file_path, 'r', encoding='utf-8') as file:
-        for line in file:
-            match = re.search(r'filters\.command\(["\'](\w+)["\']', line)
-            if match:
-                commands.append(match.group(1))
-    return commands
-    
+
 async def is_subscribed(bot, query):
+    if not AUTH_CHANNEL:
+        return True
+    if not getattr(query, "from_user", None):
+        return False
     try:
         user = await bot.get_chat_member(AUTH_CHANNEL, query.from_user.id)
     except UserNotParticipant:
-        pass
+        return False
     except Exception as e:
-        print(e)
-    else:
-        if user.status != enums.ChatMemberStatus.BANNED:
-            return True
-    return False
+        logger.warning(f"Error checking subscription: {e}")
+        return False
+    return user.status != enums.ChatMemberStatus.BANNED
+
 
 async def search_gagala(text):
-    usr_agent = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
-        'Chrome/61.0.3163.100 Safari/537.36'
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                      '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
     }
-    text = text.replace(" ", '+')
-    url = f'https://www.google.com/search?q={text}'
+    url = 'https://www.google.com/search'
     try:
-        async with aiohttp.ClientSession(headers=usr_agent) as session:
-            async with session.get(url, raise_for_status=True) as response:
-                html = await response.text()
-                soup = BeautifulSoup(html, 'html.parser')
-                titles = soup.find_all('h3')
-                return [title.getText() for title in titles]
+        session = await get_http_session()
+        async with session.get(url, params={'q': text}, headers=headers, raise_for_status=True) as response:
+            html = await response.text()
+            soup = BeautifulSoup(html, 'html.parser')
+            return [title.get_text() for title in soup.find_all('h3')]
     except Exception as e:
         logger.error(f"Error in search_gagala: {e}")
         return []
+
+
+async def get_spell_suggestions(raw_text: str):
+    """Shared spell-check lookup used by both group and PM filters."""
+    query = _SPELL_CLEAN_RE.sub("", raw_text).strip()
+    if not query:
+        return []
+    g_s = await search_gagala(f"{query} movie") + await search_gagala(raw_text)
+    if not g_s:
+        return []
+    gs = [item for item in g_s if _SPELL_SITE_RE.match(item)]
+    parsed = [_SPELL_STRIP_RE.sub('', item).strip() for item in gs]
+    return list(dict.fromkeys(m for m in parsed if m))[:3]
+
 
 async def get_settings(group_id):
     settings = temp.SETTINGS.get(group_id)
@@ -105,13 +213,15 @@ async def get_settings(group_id):
         settings = await db.get_settings(group_id)
         temp.SETTINGS[group_id] = settings
     return settings
-    
+
+
 async def save_group_settings(group_id, key, value):
-    current = await get_settings(group_id)
+    current = dict(await get_settings(group_id))
     current[key] = value
     temp.SETTINGS[group_id] = current
     await db.update_settings(group_id, current)
-    
+
+
 def get_size(size):
     """Get size in readable format"""
     units = ["Bytes", "KB", "MB", "GB", "TB", "PB", "EB"]
@@ -123,208 +233,118 @@ def get_size(size):
     return "%.2f %s" % (size, units[i])
 
 
-def get_file_id(msg: Message):
-    if msg.media:
-        for message_type in (
-            "photo", "animation", "audio", "document",
-            "video", "video_note", "voice", "sticker"
-        ):
-            obj = getattr(msg, message_type)
-            if obj:
-                setattr(obj, "message_type", message_type)
-                return obj
-                
-def extract_user(message: Message) -> Union[int, str]:
-    """extracts the user from a message"""
-    user_id = None
-    user_first_name = None
-    if message.reply_to_message:
-        user_id = message.reply_to_message.from_user.id
-        user_first_name = message.reply_to_message.from_user.first_name
-    elif len(message.command) > 1:
-        if (
-            len(message.entities) > 1 and
-            message.entities[1].type == enums.MessageEntityType.TEXT_MENTION
-        ):
-            required_entity = message.entities[1]
-            user_id = required_entity.user.id
-            user_first_name = required_entity.user.first_name
-        else:
-            user_id = message.command[1]
-            user_first_name = user_id
-        try:
-            user_id = int(user_id)
-        except ValueError:
-            pass
-    else:
-        user_id = message.from_user.id
-        user_first_name = message.from_user.first_name
-    return (user_id, user_first_name)
-
-def list_to_str(k):
-    if not k:
-        return "N/A"
-    elif len(k) == 1:
-        return str(k[0])
-    elif MAX_LIST_ELM:
-        k = k[:int(MAX_LIST_ELM)]
-    return ', '.join(str(elem) for elem in k)
-
-def last_online(from_user):
-    time_str = ""
-    if from_user.is_bot:
-        time_str += "🤖 Bot :("
-    elif from_user.status == enums.UserStatus.RECENTLY:
-        time_str += "Recently"
-    elif from_user.status == enums.UserStatus.LAST_WEEK:
-        time_str += "Within the last week"
-    elif from_user.status == enums.UserStatus.LAST_MONTH:
-        time_str += "Within the last month"
-    elif from_user.status == enums.UserStatus.LONG_AGO:
-        time_str += "A long time ago :("
-    elif from_user.status == enums.UserStatus.ONLINE:
-        time_str += "Currently Online"
-    elif from_user.status == enums.UserStatus.OFFLINE:
-        time_str += from_user.last_online_date.strftime("%a, %d %b %Y, %H:%M:%S")
-    return time_str
+async def send_verification_log(bot, user, date_temp, time_temp):
+    try:
+        if isinstance(user, int):
+            user = await bot.get_users(user)
+        log_message = (
+            f"#VerificationLog:\nUser ID: {user.id}\nUser Name: {user.mention}\n"
+            f"Date: {date_temp}\nTime: {time_temp}"
+        )
+        await bot.send_message(LOG_CHANNEL, log_message)
+    except Exception as e:
+        logger.warning(f"Failed to send verification log: {e}")
 
 
-def humanbytes(size):
-    if not size:
-        return ""
-    power = 2**10
-    n = 0
-    Dic_powerN = {0: ' ', 1: 'Ki', 2: 'Mi', 3: 'Gi', 4: 'Ti'}
-    while size > power and n < 4:
-        size /= power
-        n += 1
-    return str(round(size, 2)) + " " + Dic_powerN[n] + 'B'
-
-
-async def send_verification_log(bot, userid, date_temp, time_temp):
-    user = await bot.get_users(int(userid))
-    log_message = f"#VerificationLog:\nUser ID: {user.id}\nUser Name: {user.mention}\nDate: {date_temp}\nTime: {time_temp}"
-    await bot.send_message(LOG_CHANNEL, log_message)
-
-
-async def update_verify_status(bot, userid, date_temp, time_temp):
-    status = await get_verify_status(userid)
+async def update_verify_status(bot, user, date_temp, time_temp):
+    userid = user if isinstance(user, int) else user.id
+    status = dict(await get_verify_status(userid))
     status["date"] = date_temp
     status["time"] = time_temp
     temp.VERIFY[userid] = status
     await db.update_verification(userid, date_temp, time_temp)
-    await send_verification_log(bot, userid, date_temp, time_temp)
+    await send_verification_log(bot, user, date_temp, time_temp)
 
-async def verify_user(bot, userid, token):
-    user = await bot.get_users(int(userid))
-    if not await db.is_user_exist(user.id):
-        await db.add_user(user.id, user.first_name)
-        await bot.send_message(LOG_CHANNEL, script.LOG_TEXT_P.format(
-            a=user.id, b=user.mention, c=getattr(user, 'username', 'N/A'),
-            d='N/A', e='N/A', f='N/A', g='N/A', h=temp.U_NAME
-        ))
+
+async def verify_user(bot, user, token):
+    if isinstance(user, int):
+        user = await bot.get_users(user)
+    await _ensure_user_doc(user)
     TOKENS[user.id] = {token: True}
-    tz = pytz.timezone('Asia/Kolkata')
-    date_var = datetime.now(tz) + timedelta(hours=12)
-    temp_time = date_var.strftime("%H:%M:%S")
-    date_var, time_var = str(date_var).split(" ")
-    await update_verify_status(bot, user.id, date_var, temp_time)
+    expiry = ist_now() + timedelta(hours=12)
+    date_var = expiry.strftime("%Y-%m-%d")
+    time_var = expiry.strftime("%H:%M:%S")
+    await update_verify_status(bot, user, date_var, time_var)
 
 
-async def check_token(bot, userid, token):
-    user = await bot.get_users(userid)
-    if not await db.is_user_exist(user.id):
-        await db.add_user(user.id, user.first_name)
-        await bot.send_message(LOG_CHANNEL, script.LOG_TEXT_P.format(
-            a=user.id, b=user.mention, c=getattr(user, 'username', 'N/A'),
-            d='N/A', e='N/A', f='N/A', g='N/A', h=temp.U_NAME
-        ))
-    if user.id in TOKENS.keys():
-        TKN = TOKENS[user.id]
-        if token in TKN.keys():
-            is_used = TKN[token]
-            if is_used == True:
-                return False
-            else:
-                return True
+async def check_token(bot, user, token):
+    if isinstance(user, int):
+        user = await bot.get_users(user)
+    await _ensure_user_doc(user)
+    user_tokens = TOKENS.get(user.id)
+    if user_tokens and token in user_tokens:
+        return not user_tokens[token]
     return False
+
 
 async def get_verify_shorted_link(num, link):
     from info import SHORTLINK_API, SHORTLINK_URL, VERIFY2_API, VERIFY2_URL
     if int(num) == 1:
-        API = SHORTLINK_API
-        URL = SHORTLINK_URL
+        api_key = SHORTLINK_API
+        domain = SHORTLINK_URL
     else:
-        API = VERIFY2_API
-        URL = VERIFY2_URL
-    https = link.split(":")[0]
-    if "http" == https:
-        https = "https"
-        link = link.replace("http", https)
+        api_key = VERIFY2_API
+        domain = VERIFY2_URL
 
-    if URL == "api.shareus.in":
-        url = f"https://{URL}/shortLink"
-        params = {"token": API, "format": "json", "link": link}
+    if link.startswith("http://"):
+        link = "https://" + link[7:]
+
+    if not api_key or not domain:
+        logger.error("Shortlink API key or domain is not configured.")
+        return None
+
+    session = await get_http_session()
+    if domain == "api.shareus.in":
+        url = f"https://{domain}/shortLink"
+        params = {"token": api_key, "format": "json", "link": link}
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(url, params=params, raise_for_status=True, ssl=False) as response:
-                    data = await response.json(content_type="text/html")
-                    if data["status"] == "success":
-                        return data["shortlink"]
-                    else:
-                        logger.error(f"Error: {data['message']}")
-                        return f'https://{URL}/shortLink?token={API}&format=json&link={link}'
+            async with session.get(url, params=params, raise_for_status=True) as response:
+                data = await response.json(content_type=None)
+                if data.get("status") == "success" and data.get("shortlink"):
+                    return data["shortlink"]
+                logger.error(f"Shortlink error ({domain}): {data.get('message')}")
+                return None
         except Exception as e:
-            logger.error(e)
-            return f'https://{URL}/shortLink?token={API}&format=json&link={link}'
-    else:
-        url = f'https://{URL}/api'
-        params = {'api': API, 'url': link}
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(url, params=params, raise_for_status=True, ssl=False) as response:
-                    data = await response.json()
-                    if data["status"] == "success":
-                        return data["shortenedUrl"]
-                    else:
-                        logger.error(f"Error: {data['message']}")
-                        if URL == 'clicksfly.com':
-                            return f'https://{URL}/api?api={API}&url={link}'
-                        else:
-                            return f'https://{URL}/api?api={API}&link={link}'
-        except Exception as e:
-            logger.error(e)
-            if URL == 'clicksfly.com':
-                return f'https://{URL}/api?api={API}&url={link}'
-            else:
-                return f'https://{URL}/api?api={API}&link={link}'
+            logger.error(f"Shortlink request failed ({domain}): {e}")
+            return None
+
+    url = f"https://{domain}/api"
+    params = {'api': api_key, 'url': link}
+    try:
+        async with session.get(url, params=params, raise_for_status=True) as response:
+            data = await response.json(content_type=None)
+            if data.get("status") == "success" and data.get("shortenedUrl"):
+                return data["shortenedUrl"]
+            logger.error(f"Shortlink error ({domain}): {data.get('message')}")
+            return None
+    except Exception as e:
+        logger.error(f"Shortlink request failed ({domain}): {e}")
+        return None
 
 
-async def get_token(bot, userid, link, fileid):
-    user = await bot.get_users(userid)
-    if not await db.is_user_exist(user.id):
-        await db.add_user(user.id, user.first_name)
-        await bot.send_message(LOG_CHANNEL, script.LOG_TEXT_P.format(
-            a=user.id, b=user.mention, c=getattr(user, 'username', 'N/A'),
-            d='N/A', e='N/A', f='N/A', g='N/A', h=temp.U_NAME
-        ))
+def _parse_verify_datetime(status) -> datetime:
+    """Parse stored verification date/time into a timezone-aware IST datetime."""
+    date_var = status.get("date", "1999-12-31")
+    time_var = status.get("time", "23:59:59")
+    try:
+        naive = datetime.strptime(f"{date_var} {time_var}", "%Y-%m-%d %H:%M:%S")
+        return IST.localize(naive)
+    except Exception:
+        return IST.localize(datetime(1999, 12, 31, 23, 59, 59))
+
+
+async def get_token(bot, user, link, fileid):
+    if isinstance(user, int):
+        user = await bot.get_users(user)
+    await _ensure_user_doc(user)
     token = ''.join(random.choices(string.ascii_letters + string.digits, k=7))
     TOKENS[user.id] = {token: False}
     url = f"{link}verify-{user.id}-{token}-{fileid}"
     status = await get_verify_status(user.id)
-    date_var = status["date"]
-    time_var = status["time"]
-    hour, minute, second = time_var.split(":")
-    year, month, day = date_var.split("-")
-    last_date, last_time = str((datetime(year=int(year), month=int(month), day=int(day), hour=int(hour), minute=int(minute), second=int(second))) - timedelta(hours=12)).split(" ")
-    tz = pytz.timezone('Asia/Kolkata')
-    curr_date, curr_time = str(datetime.now(tz)).split(" ")
-    if last_date == curr_date:
-        vr_num = 2
-    else:
-        vr_num = 1
-    shortened_verify_url = await get_verify_shorted_link(vr_num, url)
-    return str(shortened_verify_url)
+    last_verified_date = (_parse_verify_datetime(status) - timedelta(hours=12)).date()
+    curr_date = ist_now().date()
+    vr_num = 2 if last_verified_date == curr_date else 1
+    return await get_verify_shorted_link(vr_num, url)
 
 
 async def get_verify_status(userid):
@@ -335,34 +355,10 @@ async def get_verify_status(userid):
     return status
 
 
-async def check_verification(bot, userid):
-    user = await bot.get_users(int(userid))
-    if not await db.is_user_exist(user.id):
-        await db.add_user(user.id, user.first_name)
-        await bot.send_message(LOG_CHANNEL, script.LOG_TEXT_P.format(
-            a=user.id, b=user.mention, c=getattr(user, 'username', 'N/A'),
-            d='N/A', e='N/A', f='N/A', g='N/A', h=temp.U_NAME
-        ))
-    tz = pytz.timezone('Asia/Kolkata')
-    today = date.today()
-    now = datetime.now(tz)
-    curr_time_str = now.strftime("%H:%M:%S")
-    hour1, minute1, second1 = curr_time_str.split(":")
-    curr_time = time(int(hour1), int(minute1), int(second1))
+async def check_verification(bot, user):
+    if isinstance(user, int):
+        user = await bot.get_users(user)
+    await _ensure_user_doc(user)
     status = await get_verify_status(user.id)
-    date_var = status["date"]
-    time_var = status["time"]
-    years, month, day = date_var.split('-')
-    comp_date = date(int(years), int(month), int(day))
-    hour, minute, second = time_var.split(":")
-    comp_time = time(int(hour), int(minute), int(second))
-    if comp_date < today:
-        return False
-    else:
-        if comp_date == today:
-            if comp_time < curr_time:
-                return False
-            else:
-                return True
-        else:
-            return True
+    expiry = _parse_verify_datetime(status)
+    return expiry >= ist_now()

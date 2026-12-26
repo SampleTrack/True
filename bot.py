@@ -6,19 +6,19 @@ logging.getLogger().setLevel(logging.INFO)
 logging.getLogger("pyrogram").setLevel(logging.ERROR)
 
 import asyncio
-from pyrogram import Client, __version__
-from pyrogram.raw.all import layer
-from database.ia_filterdb import Media
-from database.users_chats_db import db
-from info import SESSION, API_ID, API_HASH, BOT_TOKEN, LOG_STR, PORT, LOG_CHANNEL
-from utils import temp
+from datetime import timedelta
+from typing import AsyncGenerator, Optional, Union
+
 from aiohttp import web
-from datetime import date, datetime
-import pytz
+from pyrogram import Client, __version__, types
+
 from Script import script
+from database.ia_filterdb import Media
+from database.users_chats_db import db, ist_now
+from info import API_HASH, API_ID, BOT_TOKEN, LOG_CHANNEL, LOG_STR, PORT, SESSION
 from plugins import web_server
-from typing import Union, Optional, AsyncGenerator
-from pyrogram import types
+from pyrogram.raw.all import layer
+from utils import close_http_session, temp
 
 
 class Bot(Client):
@@ -33,14 +33,15 @@ class Bot(Client):
             plugins={"root": "plugins"},
             sleep_threshold=5,
         )
+        self._report_task: Optional[asyncio.Task] = None
 
     async def start(self):
         b_users, b_chats = await db.get_banned()
         temp.BANNED_USERS = b_users
         temp.BANNED_CHATS = b_chats
-        temp.MAINTENANCE_MODE = await db.get_maintenance()
         await super().start()
         await Media.ensure_indexes()
+        await db.ensure_indexes()
         me = await self.get_me()
         temp.ME = me.id
         temp.U_NAME = me.username
@@ -48,59 +49,81 @@ class Bot(Client):
         self.username = '@' + me.username
         logging.info(f"{me.first_name} with for Pyrogram v{__version__} (Layer {layer}) started on {me.username}.")
         logging.info(LOG_STR)
-        tz = pytz.timezone('Asia/Kolkata')
-        today = date.today()
-        now = datetime.now(tz)
-        time = now.strftime("%H:%M:%S %p")
-        await self.send_message(chat_id=LOG_CHANNEL, text=script.RESTART_TXT.format(a=today, b=time, c=temp.U_NAME))
+        now = ist_now()
+        today = now.date()
+        time_str = now.strftime("%I:%M:%S %p")
+        if LOG_CHANNEL:
+            try:
+                await self.send_message(
+                    chat_id=LOG_CHANNEL,
+                    text=script.RESTART_TXT.format(a=today, b=time_str, c=temp.U_NAME),
+                )
+            except Exception as e:
+                logging.warning(f"Failed to send restart message: {e}")
         app = web.AppRunner(await web_server())
         await app.setup()
         bind_address = "0.0.0.0"
         await web.TCPSite(app, bind_address, PORT).start()
-        # FIX: run as background task so it does not block startup
-        asyncio.create_task(self.send_report_message())
+        self._report_task = asyncio.create_task(self.send_report_message())
 
     async def send_report_message(self):
         while True:
-            tz = pytz.timezone('Asia/Kolkata')
-            today = date.today()
-            now = datetime.now(tz)
-            formatted_date_1 = now.strftime("%d-%B-%Y")
-            formatted_date_2 = today.strftime("%d %b")
-            time = now.strftime("%H:%M:%S %p")
+            now = ist_now()
+            target = now.replace(hour=23, minute=59, second=0, microsecond=0)
+            if now >= target:
+                target += timedelta(days=1)
+            wait_seconds = (target - now).total_seconds()
+            await asyncio.sleep(wait_seconds)
 
-            total_users = await db.total_users_count()
-            total_chats = await db.total_chat_count()
-            # FIX: removed incorrect +1 from daily counts
-            today_users = await db.daily_users_count(today)
-            today_chats = await db.daily_chats_count(today)
+            if not LOG_CHANNEL:
+                continue
 
-            status = await db.get_bot_status()
-            daily_active_users = status['daily_active_users']
-            active_users_percentage = status['active_user_percentage']
+            try:
+                now = ist_now()
+                today = now.date()
+                formatted_date_1 = now.strftime("%d-%B-%Y")
+                formatted_date_2 = today.strftime("%d %b")
+                time_str = now.strftime("%I:%M:%S %p")
 
-            if now.hour == 23 and now.minute == 59:
+                total_users = await db.total_users_count()
+                total_chats = await db.total_chat_count()
+                today_users = await db.daily_users_count(today)
+                today_chats = await db.daily_chats_count(today)
+
+                status = await db.get_bot_status()
+                daily_active_users = status['daily_active_users']
+                active_users_percentage = status['active_user_percentage']
+
                 k = await self.send_message(
                     chat_id=LOG_CHANNEL,
                     text=script.REPORT_TXT.format(
                         a=formatted_date_1,
                         b=formatted_date_2,
-                        c=time,
+                        c=time_str,
                         d=total_users,
                         e=total_chats,
                         f=today_users,
                         g=today_chats,
                         h=daily_active_users,
                         i=active_users_percentage,
-                        j=temp.U_NAME
-                    )
+                        j=temp.U_NAME,
+                    ),
                 )
-                await k.pin()
-                await asyncio.sleep(120)
-            else:
-                await asyncio.sleep(30)
+                try:
+                    await k.pin()
+                except Exception:
+                    pass
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logging.error(f"Failed to send daily report: {e}")
+
+            await asyncio.sleep(60)
 
     async def stop(self, *args):
+        if self._report_task:
+            self._report_task.cancel()
+        await close_http_session()
         await super().stop()
         logging.info("Bot stopped. Bye.")
 
@@ -109,18 +132,18 @@ class Bot(Client):
         chat_id: Union[int, str],
         limit: int,
         offset: int = 0,
-    ) -> Optional[AsyncGenerator["types.Message", None]]:
-        """Iterate through a chat sequentially."""
+    ) -> AsyncGenerator["types.Message", None]:
+        """Iterate through message IDs from offset through limit (inclusive)."""
         current = offset
-        while True:
-            new_diff = min(200, limit - current)
-            if new_diff <= 0:
-                return
-            # FIX: range should be current to current+new_diff (exclusive end)
-            messages = await self.get_messages(chat_id, list(range(current, current + new_diff)))
+        while current <= limit:
+            batch_end = min(limit + 1, current + 200)
+            messages = await self.get_messages(chat_id, list(range(current, batch_end)))
+            if not isinstance(messages, list):
+                messages = [messages]
             for message in messages:
-                yield message
-                current += 1
+                if message is not None:
+                    yield message
+            current = batch_end
 
 
 app = Bot()

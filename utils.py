@@ -12,10 +12,26 @@ import aiohttp
 from bs4 import BeautifulSoup
 from pyrogram import enums
 from pyrogram.errors import UserNotParticipant
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from Script import script
 from database.users_chats_db import IST, db, ist_now
-from info import AUTH_CHANNEL, LOG_CHANNEL
+from info import (
+    ADMINS,
+    AUTH_CHANNEL,
+    AUTO_DELETE,
+    CHANNELS,
+    FILE_CHANNEL,
+    IS_VERIFY,
+    LOG_CHANNEL,
+    PM_FILTER_ON,
+    PROTECT_CONTENT,
+    SINGLE_BUTTON,
+    SPELL_CHECK_REPLY,
+    SUPPORT_CHAT,
+    UPDATE_CHANNEL,
+    USE_CAPTION_FILTER,
+)
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -391,3 +407,59 @@ async def check_verification(bot, user):
     status = await get_verify_status(user.id)
     expiry = _parse_verify_datetime(status)
     return expiry >= ist_now()
+
+
+def build_home_screen(user):
+    """Return separate home text and inline buttons for admins vs normal users."""
+    if user and user.id in ADMINS:
+        text = script.ADMIN_START_TXT.format(user.mention, temp.U_NAME, temp.B_NAME)
+        buttons = [
+            [
+                InlineKeyboardButton('📊 Bot Stats', callback_data='admin_stats'),
+                InlineKeyboardButton('⚙️ Bot Settings', callback_data='admin_settings'),
+            ],
+            [
+                InlineKeyboardButton('🧹 DB Clean', callback_data='admin_dbclean'),
+                InlineKeyboardButton('🛠 Admin Commands', callback_data='admin_cmds'),
+            ],
+            [
+                InlineKeyboardButton('ℹ️ Help', callback_data='help'),
+                InlineKeyboardButton('😊 About', callback_data='about'),
+            ],
+            [InlineKeyboardButton('➕ Add Me To Your Groups ➕', url=f'http://t.me/{temp.U_NAME}?startgroup=true')],
+        ]
+        return text, InlineKeyboardMarkup(buttons)
+
+    mention = user.mention if user else "User"
+    text = script.START_TXT.format(mention, temp.U_NAME, temp.B_NAME)
+    buttons = [
+        [InlineKeyboardButton('➕ Add Me To Your Groups ➕', url=f'http://t.me/{temp.U_NAME}?startgroup=true')],
+        [
+            InlineKeyboardButton('ℹ️ Help', callback_data='help'),
+            InlineKeyboardButton('😊 About', callback_data='about'),
+        ],
+        [
+            InlineKeyboardButton('🔐 Verification Status', callback_data='user_verify_status'),
+            InlineKeyboardButton('📢 Updates', url=UPDATE_CHANNEL),
+        ],
+        [InlineKeyboardButton('💬 Support', url=SUPPORT_CHAT)],
+    ]
+    return text, InlineKeyboardMarkup(buttons)
+
+
+def build_admin_settings_text() -> str:
+    """Return safe, non-secret bot configuration summary for admins."""
+    return (
+        "<b>⚙️ Active Bot Settings (v5.0)</b>\n\n"
+        f"• <b>Verification:</b> <code>{'ON' if IS_VERIFY else 'OFF'}</code>\n"
+        f"• <b>PM Filter:</b> <code>{'ON' if PM_FILTER_ON else 'OFF'}</code>\n"
+        f"• <b>Caption Filter:</b> <code>{'ON' if USE_CAPTION_FILTER else 'OFF'}</code>\n"
+        f"• <b>Protect Content:</b> <code>{'ON' if PROTECT_CONTENT else 'OFF'}</code>\n"
+        f"• <b>Single Button:</b> <code>{'ON' if SINGLE_BUTTON else 'OFF'}</code>\n"
+        f"• <b>Spell Check:</b> <code>{'ON' if SPELL_CHECK_REPLY else 'OFF'}</code>\n"
+        f"• <b>Auto Delete Default:</b> <code>{'ON' if AUTO_DELETE else 'OFF'}</code>\n"
+        f"• <b>Force-Sub Channel:</b> <code>{AUTH_CHANNEL or 'Disabled'}</code>\n"
+        f"• <b>File Channel:</b> <code>{FILE_CHANNEL or 'Direct PM'}</code>\n"
+        f"• <b>Indexed Channels:</b> <code>{len(CHANNELS)}</code>\n"
+        f"• <b>Total Admins:</b> <code>{len(ADMINS)}</code>"
+    )

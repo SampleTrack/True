@@ -10,12 +10,25 @@ from datetime import timedelta
 from typing import AsyncGenerator, Optional, Union
 
 from aiohttp import web
-from pyrogram import Client, __version__, types
+from pyrogram import Client, __version__, enums, types
 
 from Script import script
 from database.ia_filterdb import Media
 from database.users_chats_db import db, ist_now
-from info import API_HASH, API_ID, BOT_TOKEN, LOG_CHANNEL, LOG_STR, PORT, SESSION
+from info import (
+    API_HASH,
+    API_ID,
+    BOT_TOKEN,
+    CHANNELS,
+    IS_VERIFY,
+    LOG_CHANNEL,
+    LOG_STR,
+    PM_FILTER_ON,
+    PORT,
+    PROTECT_CONTENT,
+    SESSION,
+    USE_CAPTION_FILTER,
+)
 from plugins import web_server
 from pyrogram.raw.all import layer
 from utils import close_http_session, temp
@@ -50,13 +63,32 @@ class Bot(Client):
         logging.info(f"{me.first_name} with for Pyrogram v{__version__} (Layer {layer}) started on {me.username}.")
         logging.info(LOG_STR)
         now = ist_now()
-        today = now.date()
+        formatted_date = now.strftime("%d-%b-%Y")
         time_str = now.strftime("%I:%M:%S %p")
         if LOG_CHANNEL:
             try:
+                files_cnt, users_cnt, chats_cnt = await asyncio.gather(
+                    Media.collection.count_documents({}),
+                    db.total_users_count(),
+                    db.total_chat_count(),
+                )
                 await self.send_message(
                     chat_id=LOG_CHANNEL,
-                    text=script.RESTART_TXT.format(a=today, b=time_str, c=temp.U_NAME),
+                    text=script.RESTART_TXT.format(
+                        bot_name=temp.B_NAME,
+                        username=temp.U_NAME,
+                        date=formatted_date,
+                        time=time_str,
+                        files=files_cnt,
+                        users=users_cnt,
+                        chats=chats_cnt,
+                        verify="ON" if IS_VERIFY else "OFF",
+                        pm_filter="ON" if PM_FILTER_ON else "OFF",
+                        caption_filter="ON" if USE_CAPTION_FILTER else "OFF",
+                        protect="ON" if PROTECT_CONTENT else "OFF",
+                        channels=len(CHANNELS),
+                    ),
+                    parse_mode=enums.ParseMode.HTML,
                 )
             except Exception as e:
                 logging.warning(f"Failed to send restart message: {e}")

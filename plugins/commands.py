@@ -28,6 +28,7 @@ from info import (
 from utils import (
     TTLCache,
     add_new_user,
+    build_home_screen,
     check_token,
     check_verification,
     get_size,
@@ -52,16 +53,11 @@ async def start(client, message):
         await add_new_user(client, message.from_user)
 
     if len(message.command) != 2:
-        buttons = [[
-            InlineKeyboardButton('➕ Add Me To Your Groups ➕', url=f'http://t.me/{temp.U_NAME}?startgroup=true')
-        ], [
-            InlineKeyboardButton('ℹ️ Help', callback_data='help'),
-            InlineKeyboardButton('😊 About', callback_data='about'),
-        ]]
+        caption, reply_markup = build_home_screen(message.from_user)
         await message.reply_photo(
             photo=random.choice(PICS),
-            caption=script.START_TXT.format(message.from_user.mention, temp.U_NAME, temp.B_NAME),
-            reply_markup=InlineKeyboardMarkup(buttons),
+            caption=caption,
+            reply_markup=reply_markup,
             parse_mode=enums.ParseMode.HTML,
         )
         return
@@ -83,7 +79,7 @@ async def start(client, message):
         pre = 'checksubp' if data.startswith('filep_') else 'checksub'
         sub_file_id = data.split("_", 1)[1] if "_" in data else data
         btn = [
-            [InlineKeyboardButton("🎁 Jᴏɪɴ & Gᴇᴛ 1 Mᴏɴᴛʜ Fʀᴇᴇ", url=invite_link)],
+            [InlineKeyboardButton("📢 Jᴏɪɴ Uᴘᴅᴀᴛᴇs Cʜᴀɴɴᴇʟ", url=invite_link)],
             [InlineKeyboardButton("✅ Cʟᴀɪᴍ Aᴄᴄᴇss", callback_data=f"{pre}#{sub_file_id}")],
         ]
         try:
@@ -109,16 +105,11 @@ async def start(client, message):
         return
 
     if data in ["subscribe", "error", "okay", "help"]:
-        buttons = [[
-            InlineKeyboardButton('➕ Add Me To Your Groups ➕', url=f'http://t.me/{temp.U_NAME}?startgroup=true')
-        ], [
-            InlineKeyboardButton('ℹ️ Help', callback_data='help'),
-            InlineKeyboardButton('😊 About', callback_data='about'),
-        ]]
+        caption, reply_markup = build_home_screen(message.from_user)
         await message.reply_photo(
             photo=random.choice(PICS),
-            caption=script.START_TXT.format(message.from_user.mention, temp.U_NAME, temp.B_NAME),
-            reply_markup=InlineKeyboardMarkup(buttons),
+            caption=caption,
+            reply_markup=reply_markup,
             parse_mode=enums.ParseMode.HTML,
         )
         return

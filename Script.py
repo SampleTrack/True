@@ -2,20 +2,37 @@ class script(object):
     START_TXT = """𝙷𝙴𝙻𝙻𝙾 {},
 𝙼𝚈 𝙽𝙰𝙼𝙴 𝙸𝚂 <a href="https://t.me/{}">{}</a>, 𝙸 𝙲𝙰𝙽 𝙿𝚁𝙾𝚅𝙸𝙳𝙴 𝙼𝙾𝚅𝙸𝙴𝚂, 𝙹𝚄𝚂𝚃 𝙰𝙳𝙳 𝙼𝙴 𝚃𝙾 𝚈𝙾𝚄𝚁 𝙶𝚁𝙾𝚄𝙿 𝙰𝙽𝙳 𝙴𝙽𝙹𝙾𝚈 😍"""
 
+    ADMIN_START_TXT = """<b>👋 Welcome Admin, {}!</b>
+
+🤖 <b>Bot:</b> <a href="https://t.me/{}">{}</a>
+⚡ <b>Build:</b> <code>v5.0</code>
+
+Use the admin controls below to view live stats, bot settings, database cleanup, and commands."""
+
     HELP_TXT = """<b>𝙷𝙴𝚈 {}, 𝙷𝙴𝚁𝙴 𝙸𝚂 𝙷𝙾𝚆 𝚃𝙾 𝚄𝚂𝙴 𝙼𝙴:</b>
 
 • <b>Group Search:</b> Simply type any movie or series name in a group where I am added.
-• <b>Inline Search:</b> Type <code>@botname movie_name</code> in any chat.
+• <b>Inline Search:</b> Type <code>@{} movie_name</code> in any chat.
 • <b>/start</b> — Start the bot or open a file link.
 • <b>/verification</b> — Check your 12-hour verification status."""
 
-    ABOUT_TXT = """✯ 𝙼𝚈 𝙽𝙰𝙼𝙴: {}
-✯ 𝙲𝚁𝙴𝙰𝚃𝙾𝚁: 𝚄𝙽𝙺𝙽𝙾𝚆𝙽
-✯ 𝙻𝙸𝙱𝚁𝙰𝚁𝚈: 𝙿𝚈𝚁𝙾𝙵𝙾𝚁𝙺
-✯ 𝙻𝙰𝙽𝙶𝚄𝙰𝙶𝙴: 𝙿𝚈𝚃𝙷𝙾𝙽 𝟹
-✯ 𝙳𝙰𝚃𝙰 𝙱𝙰𝚂𝙴: 𝙼𝙾𝙽𝙶𝙾 𝙳𝙱
-✯ 𝙱𝙾𝚃 𝚂𝙴𝚁𝚅𝙴𝚁: 𝚁𝙴𝙽𝙳𝙴𝚁
-✯ 𝙱𝚄𝙸𝙻𝙳 𝚂𝚃𝙰𝚃𝚄𝚂: v5.0"""
+    ABOUT_TXT = """✯ <b>Bot Name:</b> {}
+✯ <b>Version:</b> <code>v5.0</code>
+✯ <b>Purpose:</b> Fast movie & media search bot for groups, PM, and inline queries."""
+
+    ADMIN_CMDS_TXT = """<b>🛠 Admin Commands</b>
+
+• <code>/stats</code> — Live files, users, chats & MongoDB storage
+• <code>/dbclean</code> — Size breakdown & clean corrupt/dup/&lt;100MB/audio
+• <code>/broadcast</code> / <code>/pinbroadcast</code> — Broadcast to users
+• <code>/grp_broadcast</code> / <code>/pin_grp_broadcast</code> — Broadcast to groups
+• <code>/ban &lt;id&gt;</code> / <code>/unban &lt;id&gt;</code> — Ban or unban a user
+• <code>/disable &lt;id&gt;</code> / <code>/enable &lt;id&gt;</code> — Disable or enable a group
+• <code>/channel</code> — List indexed channels
+• <code>/delete</code> — Delete a replied file from DB
+• <code>/users</code> / <code>/chats</code> — Export saved users or chats
+• <code>/invite &lt;id&gt;</code> / <code>/leave &lt;id&gt;</code> — Manage group access
+• <code>/logs</code> — Download bot log file"""
 
     FORCE_SUB_TEXT = (
         "⚠️ **Membership Required**\n\n"
@@ -116,8 +133,19 @@ Your verification is complete. You now have unlimited access for the next <b>12 
     RESTART_TXT = """#Restarted
 
 🔄 <b>Bot Restarted!</b>
-📅 <b>Date:</b> <code>{a}</code>
-⏰ <b>Time:</b> <code>{b}</code>
-🌐 <b>Timezone:</b> <code>Asia/Kolkata</code>
+🤖 <b>Bot:</b> {bot_name} (@{username})
+📅 <b>Date:</b> <code>{date}</code>
+⏰ <b>Time:</b> <code>{time}</code> (<code>Asia/Kolkata</code>)
+⚡ <b>Build:</b> <code>v5.0</code>
 
-#{c}"""
+📊 <b>Live Counts:</b>
+• Files: <code>{files:,}</code>
+• Users: <code>{users:,}</code>
+• Chats: <code>{chats:,}</code>
+
+⚙️ <b>Active Config:</b>
+• Verify: <code>{verify}</code> | PM Filter: <code>{pm_filter}</code>
+• Caption Filter: <code>{caption_filter}</code> | Protect: <code>{protect}</code>
+• Indexed Channels: <code>{channels}</code>
+
+#{username}"""

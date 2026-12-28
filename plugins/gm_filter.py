@@ -10,17 +10,21 @@ from pyrogram.errors import MessageNotModified, PeerIdInvalid, UserIsBlocked
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
 from Script import script
-from database.ia_filterdb import get_file_details, get_search_results
-from database.users_chats_db import db
+from database.ia_filterdb import Media, get_file_details, get_search_results, get_total_files_size
+from database.users_chats_db import db, ist_now
 from info import ADMINS, AUTH_CHANNEL, FILE_CHANNEL, FILE_FORWARD, HOW_TO_VERIFY, IS_VERIFY, UPDATE_CHANNEL
+from plugins.dbclean import _build_report
 from utils import (
     LANGUAGE_ALERTS,
     TTLCache,
+    build_admin_settings_text,
+    build_home_screen,
     check_verification,
     get_settings,
     get_size,
     get_spell_suggestions,
     get_token,
+    get_verify_status,
     is_subscribed,
     safe_delete,
     temp,
@@ -364,29 +368,116 @@ async def cb_handler(client: Client, query: CallbackQuery):
     elif query.data in LANGUAGE_ALERTS:
         await query.answer(LANGUAGE_ALERTS[query.data], show_alert=True)
 
-    elif query.data in ("start", "help", "about"):
-        text_map = {
-            "start": script.START_TXT.format(query.from_user.mention, temp.U_NAME, temp.B_NAME),
-            "help": script.HELP_TXT.format(query.from_user.mention),
-            "about": script.ABOUT_TXT.format(temp.B_NAME),
-        }
-        buttons_map = {
-            "start": [
-                [InlineKeyboardButton('➕ Add Me To Your Groups ➕', url=f'http://t.me/{temp.U_NAME}?startgroup=true')],
-                [InlineKeyboardButton('ℹ️ Help', callback_data='help'), InlineKeyboardButton('😊 About', callback_data='about')],
-            ],
-            "help": [[InlineKeyboardButton('🏠 Home', callback_data='start'), InlineKeyboardButton('🔐 Close', callback_data='close_data')]],
-            "about": [[InlineKeyboardButton('🏠 Home', callback_data='start'), InlineKeyboardButton('🔐 Close', callback_data='close_data')]],
-        }
+    elif query.data == "start":
+        text, reply_markup = build_home_screen(query.from_user)
         try:
             await query.message.edit_text(
-                text=text_map[query.data],
-                reply_markup=InlineKeyboardMarkup(buttons_map[query.data]),
+                text=text,
+                reply_markup=reply_markup,
                 parse_mode=enums.ParseMode.HTML,
             )
         except MessageNotModified:
             pass
         await query.answer()
+
+    elif query.data in ("help", "about"):
+        text_map = {
+            "help": script.HELP_TXT.format(query.from_user.mention, temp.U_NAME),
+            "about": script.ABOUT_TXT.format(temp.B_NAME),
+        }
+        buttons = [[InlineKeyboardButton('🏠 Home', callback_data='start'), InlineKeyboardButton('🔐 Close', callback_data='close_data')]]
+        try:
+            await query.message.edit_text(
+                text=text_map[query.data],
+                reply_markup=InlineKeyboardMarkup(buttons),
+                parse_mode=enums.ParseMode.HTML,
+            )
+        except MessageNotModified:
+            pass
+        await query.answer()
+
+    elif query.data == "user_verify_status":
+        verify_status = await get_verify_status(query.from_user.id)
+        expire_date = verify_status.get("date", "N/A")
+        expire_time = verify_status.get("time", "N/A")
+        if not IS_VERIFY:
+            text = "<b>🔐 Verification:</b> Currently <code>OFF</code> (free access)."
+        elif await check_verification(client, query.from_user):
+            text = f"<b>🔐 Status: Verified ☑</b>\n\n• <b>Expire Date:</b> <code>{expire_date}</code>\n• <b>Expire Time:</b> <code>{expire_time}</code>"
+        else:
+            text = f"<b>🔐 Status: Not Verified ❌</b>\n\n• <b>Expired on:</b> <code>{expire_date} {expire_time}</code>"
+        buttons = [[InlineKeyboardButton('🏠 Home', callback_data='start'), InlineKeyboardButton('🔐 Close', callback_data='close_data')]]
+        try:
+            await query.message.edit_text(text=text, reply_markup=InlineKeyboardMarkup(buttons), parse_mode=enums.ParseMode.HTML)
+        except MessageNotModified:
+            pass
+        await query.answer()
+
+    elif query.data in ("admin_stats", "admin_settings", "admin_cmds", "admin_dbclean"):
+        if query.from_user.id not in ADMINS:
+            return await query.answer("Admins only!", show_alert=True)
+
+        back_btns = [[InlineKeyboardButton('🏠 Admin Home', callback_data='start'), InlineKeyboardButton('🔐 Close', callback_data='close_data')]]
+        if query.data == "admin_settings":
+            text = build_admin_settings_text()
+            markup = InlineKeyboardMarkup(back_btns)
+        elif query.data == "admin_cmds":
+            text = script.ADMIN_CMDS_TXT
+            markup = InlineKeyboardMarkup(back_btns)
+        elif query.data == "admin_dbclean":
+            await query.answer("Scanning database...")
+            text, markup = await _build_report()
+        else:
+            await query.answer("Fetching stats...")
+            today = ist_now().date()
+            (
+                total_users, banned_users, today_users, bot_status,
+                total_chats, disabled_chats, today_chats,
+                files, files_size, db_stats,
+            ) = await asyncio.gather(
+                db.total_users_count(),
+                db.col.count_documents({'ban_status.is_banned': True}),
+                db.daily_users_count(today),
+                db.get_bot_status(),
+                db.total_chat_count(),
+                db.grp.count_documents({'chat_status.is_disabled': True}),
+                db.daily_chats_count(today),
+                Media.collection.count_documents({}),
+                get_total_files_size(),
+                db.get_db_stats(),
+            )
+            disk_used = db_stats['total_size']
+            free = max(0, 536870912 - disk_used)
+            text = script.STATUS_TXT.format(
+                files=files,
+                files_size=get_size(files_size),
+                users=total_users,
+                banned=banned_users,
+                today_users=today_users,
+                active_users=bot_status['daily_active_users'],
+                chats=total_chats,
+                disabled=disabled_chats,
+                today_chats=today_chats,
+                data_size=get_size(db_stats['data_size']),
+                index_size=get_size(db_stats['index_size']),
+                disk_used=get_size(disk_used),
+                free_size=get_size(free),
+            )
+            markup = InlineKeyboardMarkup([
+                [InlineKeyboardButton('🔄 Refresh', callback_data='admin_stats'), InlineKeyboardButton('🏠 Admin Home', callback_data='start')],
+                [InlineKeyboardButton('🔐 Close', callback_data='close_data')],
+            ])
+
+        try:
+            await query.message.edit_text(
+                text=text,
+                reply_markup=markup,
+                parse_mode=enums.ParseMode.HTML,
+            )
+        except MessageNotModified:
+            pass
+        if query.data in ("admin_settings", "admin_cmds"):
+            await query.answer()
 
 
 async def advantage_spell_chok(msg):

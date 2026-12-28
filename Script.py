@@ -20,7 +20,7 @@ class script(object):
 
     STATUS_TXT = """<b>📊 Bot & Database Stats (Accurate)</b>
 
-★ <b>Total Files:</b> <code>{files:,}</code>
+★ <b>Total Files:</b> <code>{files:,}</code> (<code>{files_size}</code>)
 ★ <b>Total Users:</b> <code>{users:,}</code> (Banned: <code>{banned:,}</code>)
 ★ <b>Today Users:</b> <code>{today_users:,}</code> | <b>Active Today:</b> <code>{active_users:,}</code>
 ★ <b>Total Chats:</b> <code>{chats:,}</code> (Disabled: <code>{disabled:,}</code> | Today: <code>{today_chats:,}</code>)

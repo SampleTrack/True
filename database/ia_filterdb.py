@@ -174,6 +174,15 @@ async def get_file_details(query):
     return res
 
 
+async def get_total_files_size() -> int:
+    """Return sum of file_size across all indexed media documents."""
+    agg = await Media.collection.aggregate(
+        [{'$group': {'_id': None, 'size': {'$sum': {'$ifNull': ['$file_size', 0]}}}}],
+        allowDiskUse=True,
+    ).to_list(length=1)
+    return agg[0].get('size', 0) if agg else 0
+
+
 async def _count_duplicates_streaming(col) -> int:
     """Count extra duplicate (file_name, file_size) docs without MongoDB $group RAM limits."""
     seen = set()

@@ -7,7 +7,7 @@ from pyrogram.errors.exceptions.bad_request_400 import MessageTooLong, PeerIdInv
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from Script import script
-from database.ia_filterdb import Media
+from database.ia_filterdb import Media, get_total_files_size
 from database.users_chats_db import db, ist_now
 from info import ADMINS, LOG_CHANNEL, SUPPORT_CHAT
 from utils import get_size, temp
@@ -162,6 +162,7 @@ async def get_ststs(bot, message):
         disabled_chats,
         today_chats,
         files,
+        files_size,
         db_stats,
     ) = await asyncio.gather(
         db.total_users_count(),
@@ -172,6 +173,7 @@ async def get_ststs(bot, message):
         db.grp.count_documents({'chat_status.is_disabled': True}),
         db.daily_chats_count(today),
         Media.collection.count_documents({}),
+        get_total_files_size(),
         db.get_db_stats(),
     )
     disk_used = db_stats['total_size']
@@ -179,6 +181,7 @@ async def get_ststs(bot, message):
     await rju.edit(
         script.STATUS_TXT.format(
             files=files,
+            files_size=get_size(files_size),
             users=total_users,
             banned=banned_users,
             today_users=today_users,

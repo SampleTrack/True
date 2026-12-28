@@ -458,6 +458,7 @@ async def set_bot_setting(key: str, value):
     """Persist an UPPERCASE bot setting to MongoDB and update RAM immediately."""
     upper_key = str(key).upper()
     temp.BOT_SETTINGS[upper_key] = value
+    temp.SETTINGS.clear()
     await db.update_bot_setting(upper_key, value)
 
 
@@ -483,10 +484,9 @@ def build_admin_settings_text() -> str:
         f"• <b>USE_CAPTION_FILTER:</b> <code>{_st('USE_CAPTION_FILTER')}</code> | <b>PROTECT_CONTENT:</b> <code>{_st('PROTECT_CONTENT')}</code>\n"
         f"• <b>SINGLE_BUTTON:</b> <code>{_st('SINGLE_BUTTON')}</code> | <b>SPELL_CHECK_REPLY:</b> <code>{_st('SPELL_CHECK_REPLY')}</code>\n"
         f"• <b>AUTO_DELETE:</b> <code>{_st('AUTO_DELETE')}</code> | <b>P_TTI_SHOW_OFF:</b> <code>{_st('P_TTI_SHOW_OFF')}</code>\n"
-        f"• <b>MELCOW_NEW_USERS:</b> <code>{_st('MELCOW_NEW_USERS')}</code> | <b>MAINTENANCE_MODE:</b> <code>{_st('MAINTENANCE_MODE')}</code>\n"
-        f"• <b>AUTO_PROMO:</b> <code>{_st('AUTO_PROMO')}</code> | <b>NEW_FILE_NOTIFY:</b> <code>{_st('NEW_FILE_NOTIFY')}</code>\n"
-        f"• <b>INLINE_PUBLIC:</b> <code>{inline_mode}</code> | <b>DELETE_DELAY_MIN:</b> <code>{get_bot_setting('DELETE_DELAY_MIN', 10)} min</code>\n"
-        f"• <b>Force-Sub:</b> <code>{AUTH_CHANNEL or 'OFF'}</code> | <b>Channels:</b> <code>{len(CHANNELS)}</code>"
+        f"• <b>MAINTENANCE_MODE:</b> <code>{_st('MAINTENANCE_MODE')}</code> | <b>AUTO_PROMO:</b> <code>{_st('AUTO_PROMO')}</code>\n"
+        f"• <b>NEW_FILE_NOTIFY:</b> <code>{_st('NEW_FILE_NOTIFY')}</code> | <b>INLINE_PUBLIC:</b> <code>{inline_mode}</code>\n"
+        f"• <b>DELETE_DELAY_MIN:</b> <code>{get_bot_setting('DELETE_DELAY_MIN', 10)} min</code> | <b>Channels:</b> <code>{len(CHANNELS)}</code>"
     )
 
 
@@ -503,15 +503,14 @@ def build_admin_settings_markup() -> InlineKeyboardMarkup:
         [_btn("CAPTION_FILTER", "USE_CAPTION_FILTER"), _btn("PROTECT_CONTENT", "PROTECT_CONTENT")],
         [_btn("SINGLE_BUTTON", "SINGLE_BUTTON"), _btn("SPELL_CHECK", "SPELL_CHECK_REPLY")],
         [_btn("AUTO_DELETE", "AUTO_DELETE"), _btn("P_TTI_SHOW_OFF", "P_TTI_SHOW_OFF")],
-        [_btn("WELCOME", "MELCOW_NEW_USERS"), _btn("MAINTENANCE", "MAINTENANCE_MODE")],
-        [_btn("AUTO_PROMO", "AUTO_PROMO"), _btn("NEW_FILE_NOTIFY", "NEW_FILE_NOTIFY")],
+        [_btn("MAINTENANCE", "MAINTENANCE_MODE"), _btn("AUTO_PROMO", "AUTO_PROMO")],
+        [_btn("NEW_FILE_NOTIFY", "NEW_FILE_NOTIFY"), InlineKeyboardButton(inline_btn_text, callback_data="bset#toggle#INLINE_PUBLIC")],
         [
-            InlineKeyboardButton(inline_btn_text, callback_data="bset#toggle#INLINE_PUBLIC"),
             InlineKeyboardButton(f"⏱ Delay: {delay}m", callback_data="bset#cycle#DELETE_DELAY_MIN"),
+            InlineKeyboardButton("📢 Send Promo Now", callback_data="bset#promo_now#0"),
         ],
         [
-            InlineKeyboardButton("📢 Send Promo Now", callback_data="bset#promo_now#0"),
             InlineKeyboardButton("🔄 Reset Defaults", callback_data="bset#reset#0"),
+            InlineKeyboardButton("🏠 Admin Home", callback_data="start"),
         ],
-        [InlineKeyboardButton("🏠 Admin Home", callback_data="start")],
     ])

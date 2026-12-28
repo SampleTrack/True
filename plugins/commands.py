@@ -196,7 +196,7 @@ async def start(client, message):
                 f_msg_id, l_msg_id, f_chat_id, protect = parts
             elif len(parts) == 3:
                 f_msg_id, l_msg_id, f_chat_id = parts
-                protect = "/pbatch" if PROTECT_CONTENT else "batch"
+                protect = "/pbatch" if get_bot_setting('PROTECT_CONTENT', PROTECT_CONTENT) else "batch"
             else:
                 raise ValueError("Invalid DSTORE payload")
             f_msg_id_int, l_msg_id_int, f_chat_id_int = int(f_msg_id), int(l_msg_id), int(f_chat_id)

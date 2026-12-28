@@ -118,7 +118,10 @@ async def deliver_file(client, query, file_id, ident, settings):
         except (UserIsBlocked, PeerIdInvalid):
             return await query.answer(url=f"https://t.me/{temp.U_NAME}?start={ident}_{file_id}")
 
-    is_protected = ident in ("filep", "checksubp")
+    if get_bot_setting('P_TTI_SHOW_OFF', False):
+        return await query.answer(url=f"https://t.me/{temp.U_NAME}?start={ident}_{file_id}")
+
+    is_protected = ident in ("filep", "checksubp") or bool(get_bot_setting('PROTECT_CONTENT', False))
     safe_title = html.escape(str(title))
     safe_chat_title = html.escape(str(query.message.chat.title or temp.B_NAME))
 
@@ -144,7 +147,8 @@ async def deliver_file(client, query, file_id, ident, settings):
                     ]),
                 )
                 await query.answer('File routed to File Channel successfully!')
-                asyncio.create_task(safe_delete(info_msg, _gm_delay()))
+                if get_bot_setting('AUTO_DELETE', False):
+                    asyncio.create_task(safe_delete(info_msg, _gm_delay()))
             except SlowmodeWait as e:
                 if e.value <= 5:
                     await asyncio.sleep(e.value)
@@ -157,10 +161,12 @@ async def deliver_file(client, query, file_id, ident, settings):
                         ]),
                     )
                     await query.answer('File routed to File Channel successfully!')
-                    asyncio.create_task(safe_delete(info_msg, _gm_delay()))
+                    if get_bot_setting('AUTO_DELETE', False):
+                        asyncio.create_task(safe_delete(info_msg, _gm_delay()))
                 else:
                     await query.answer(url=file_send.link)
-            asyncio.create_task(safe_delete(file_send, _gm_delay()))
+            if get_bot_setting('AUTO_DELETE', False):
+                asyncio.create_task(safe_delete(file_send, _gm_delay()))
         else:
             await client.send_cached_media(
                 chat_id=query.from_user.id,
@@ -466,20 +472,18 @@ async def give_filter(client, message):
 async def auto_filter(client, msg, spoll=False, search=None):
     if not spoll:
         message = msg
-        settings = await get_settings(message.chat.id)
         query_text = search or message.text.strip().lower()
         files, offset, total_results = await get_search_results(query_text, offset=0, filter=True)
         if not files:
-            if settings["spell_check"]:
+            if get_bot_setting('SPELL_CHECK_REPLY', True):
                 return await advantage_spell_chok(msg)
             return
     else:
-        settings = await get_settings(msg.message.chat.id)
         message = msg.message.reply_to_message
         query_text, files, offset, total_results = spoll
 
-    pre = 'filep' if settings['file_secure'] else 'file'
-    btn = generate_file_buttons(files, pre, settings["button"])
+    pre = 'filep' if get_bot_setting('PROTECT_CONTENT', False) else 'file'
+    btn = generate_file_buttons(files, pre, bool(get_bot_setting('SINGLE_BUTTON', True)))
 
     if offset != "":
         ref_id = message.id if message else msg.message.id
@@ -502,17 +506,19 @@ async def auto_filter(client, msg, spoll=False, search=None):
             parse_mode=enums.ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup(btn),
         )
-        asyncio.create_task(safe_delete(message, _gm_delay()))
-        asyncio.create_task(safe_delete(status_msg, _gm_delay()))
+        if get_bot_setting('AUTO_DELETE', False):
+            asyncio.create_task(safe_delete(message, _gm_delay()))
+            asyncio.create_task(safe_delete(status_msg, _gm_delay()))
     else:
         status_msg = await msg.message.edit_text(
             cap,
             parse_mode=enums.ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup(btn),
         )
-        if message:
-            asyncio.create_task(safe_delete(message, _gm_delay()))
-        asyncio.create_task(safe_delete(status_msg, _gm_delay()))
+        if get_bot_setting('AUTO_DELETE', False):
+            if message:
+                asyncio.create_task(safe_delete(message, _gm_delay()))
+            asyncio.create_task(safe_delete(status_msg, _gm_delay()))
 
 
 @Client.on_callback_query(filters.regex(r"^next"))
@@ -533,9 +539,8 @@ async def next_page(bot, query):
     if not files:
         return await query.answer("No more files found.")
 
-    settings = await get_settings(query.message.chat.id)
-    pre = 'filep' if settings['file_secure'] else 'file'
-    btn = generate_file_buttons(files, pre, settings["button"])
+    pre = 'filep' if get_bot_setting('PROTECT_CONTENT', False) else 'file'
+    btn = generate_file_buttons(files, pre, bool(get_bot_setting('SINGLE_BUTTON', True)))
 
     n_offset = int(n_offset) if str(n_offset).isdigit() else 0
     current_page = math.ceil(offset / 10) + 1
@@ -614,7 +619,7 @@ async def cb_handler(client: Client, query: CallbackQuery):
         except Exception:
             target_user = query.from_user.id
 
-        if settings.get('botpm') or AUTH_CHANNEL:
+        if get_bot_setting('P_TTI_SHOW_OFF', False) or AUTH_CHANNEL:
             if query.from_user.id != target_user:
                 return await query.answer("This is not your movie choice. Submit your own request!", show_alert=True)
 

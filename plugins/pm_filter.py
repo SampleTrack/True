@@ -13,7 +13,6 @@ from database.users_chats_db import db
 from info import (
     ADMINS,
     AUTH_CHANNEL,
-    AUTH_USERS,
     FILE_CHANNEL,
     FILE_FORWARD,
     HOW_TO_VERIFY,
@@ -52,27 +51,34 @@ def _pm_delay() -> int:
 
 def generate_pm_buttons(files, pre):
     """Generate a streamlined layout for PM file results."""
+    if get_bot_setting('SINGLE_BUTTON', True):
+        return [
+            [InlineKeyboardButton(text=f"[{get_size(file.file_size)}] {file.file_name}", callback_data=f'{pre}#{file.file_id}')]
+            for file in files
+        ]
     return [
-        [InlineKeyboardButton(text=f"[{get_size(file.file_size)}] {file.file_name}", callback_data=f'{pre}#{file.file_id}')]
+        [
+            InlineKeyboardButton(text=f"{file.file_name}", callback_data=f'{pre}#{file.file_id}'),
+            InlineKeyboardButton(text=get_size(file.file_size), callback_data=f'{pre}#{file.file_id}'),
+        ]
         for file in files
     ]
 
 
 @Client.on_message(filters.private & filters.text & filters.incoming & ~filters.regex(r'^/'))
 async def pm_filter_handler(client, message):
-    if not get_bot_setting('PM_FILTER_ON', PM_FILTER_ON):
-        return
-
     if not message.from_user:
         return
     user_id = message.from_user.id
 
+    if user_id in temp.BANNED_USERS:
+        return
+
+    if not get_bot_setting('PM_FILTER_ON', PM_FILTER_ON) and user_id not in ADMINS:
+        return
+
     if is_maintenance_active(user_id):
         return await message.reply_text("🛠️ <b>Bot is currently under maintenance.</b>\nPlease try again later.", parse_mode=enums.ParseMode.HTML)
-
-    # Authorization guard (Admins & Authorized Users)
-    if user_id not in ADMINS and user_id not in AUTH_USERS:
-        return
 
     asyncio.create_task(db.track_user_activity(user_id, message.from_user.first_name or "User"))
 
@@ -92,7 +98,8 @@ async def pm_filter_handler(client, message):
     if not search:
         return
 
-    asyncio.create_task(safe_delete(message, _pm_delay()))
+    if get_bot_setting('AUTO_DELETE', False):
+        asyncio.create_task(safe_delete(message, _pm_delay()))
     await execute_pm_filter(client, message, search)
 
 
@@ -105,7 +112,7 @@ async def execute_pm_filter(client, message, search, spoll_string=None):
     files, offset, total_results = await get_search_results(target_search, offset=0, filter=True)
 
     if not files:
-        if not spoll_string:
+        if not spoll_string and get_bot_setting('SPELL_CHECK_REPLY', True):
             return await pm_spell_check_handler(client, message)
         return
 
@@ -130,7 +137,8 @@ async def execute_pm_filter(client, message, search, spoll_string=None):
         reply_markup=InlineKeyboardMarkup(btn),
         reply_to_message_id=message.id,
     )
-    asyncio.create_task(safe_delete(result_msg, _pm_delay()))
+    if get_bot_setting('AUTO_DELETE', False):
+        asyncio.create_task(safe_delete(result_msg, _pm_delay()))
 
 
 @Client.on_callback_query(filters.regex(r"^pmnext"))

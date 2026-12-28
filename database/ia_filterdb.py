@@ -143,62 +143,113 @@ async def save_file(media):
             return True, 1
 
 
+def _rank_results(files, query: str):
+    """Sort results so most accurate matches (exact, prefix, phrase, word order) appear first."""
+    if not query or len(files) <= 1:
+        return files
+    q_lower = query.lower().strip()
+    words = [w for w in q_lower.split() if w]
+    ordered_re = re.compile(r'.*'.join(re.escape(w) for w in words), re.IGNORECASE) if words else None
+
+    def _score(doc):
+        name = (getattr(doc, 'file_name', '') or '').lower().strip()
+        if name == q_lower:
+            tier = 0
+        elif name.startswith(q_lower):
+            tier = 1
+        elif q_lower in name:
+            tier = 2
+        elif ordered_re and ordered_re.search(name):
+            tier = 3
+        else:
+            tier = 4
+        # Prefer cleaner/shorter titles within the same accuracy tier
+        return (tier, len(name))
+
+    return sorted(files, key=_score)
+
+
 async def get_search_results(query, file_type=None, max_results=10, offset=0, filter=False):
-    """For given query return (results, next_offset, total_results)"""
+    """For given query return (results, next_offset, total_results) ranked by accuracy."""
     query = (query or "").strip()
+    clean_query = re.sub(r'[_\-\.\+]+', ' ', query).strip()
+    words = [w for w in clean_query.split() if w]
     use_caption = bool(get_bot_setting('USE_CAPTION_FILTER', USE_CAPTION_FILTER))
-    cache_key = (query.lower(), file_type, max_results, offset, use_caption)
+    cache_key = (clean_query.lower(), file_type, max_results, offset, use_caption)
     cached = SEARCH_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
-    async def _run(search_filter, natural_sort=True):
+    async def _run(search_filter, natural_sort=True, rank_query=None):
         total_results = await Media.count_documents(search_filter)
+        if total_results == 0:
+            return [], '', 0
         next_offset = offset + max_results
         if next_offset >= total_results:
             next_offset = ''
         cursor = Media.find(search_filter)
         if natural_sort:
             cursor.sort('$natural', -1)
-        cursor.skip(offset).limit(max_results)
-        files = await cursor.to_list(length=max_results)
+        # On page 1, fetch a wider candidate window to rank the most accurate match first
+        if rank_query and offset == 0 and total_results > max_results:
+            fetch_len = min(50, total_results)
+            candidates = await cursor.limit(fetch_len).to_list(length=fetch_len)
+            files = _rank_results(candidates, rank_query)[:max_results]
+        else:
+            cursor.skip(offset).limit(max_results)
+            files = await cursor.to_list(length=max_results)
+            if rank_query and offset == 0:
+                files = _rank_results(files, rank_query)
         return files, next_offset, total_results
 
-    if query and not use_caption:
-        text_filter = {'$text': {'$search': query}}
+    # 1. Fast & accurate AND $text search (all words required) when caption filter is off
+    if words and not use_caption:
+        and_terms = ' '.join(f'"{w.replace(chr(34), "")}"' for w in words)
+        text_filter = {'$text': {'$search': and_terms}}
         if file_type:
             text_filter['file_type'] = file_type
-        files, next_offset, total_results = await _run(text_filter, natural_sort=False)
+        files, next_offset, total_results = await _run(text_filter, natural_sort=False, rank_query=clean_query)
         if total_results > 0:
             res = (files, next_offset, total_results)
             SEARCH_CACHE[cache_key] = res
             return res
 
-    if not query:
+    # 2. Ordered regex (handles partial words like "aveng" & caption filter)
+    if not words:
         raw_pattern = '.'
-    elif ' ' not in query:
-        escaped = re.escape(query)
+    elif len(words) == 1:
+        escaped = re.escape(words[0])
         raw_pattern = r'(\b|[\.\+\-_])' + escaped + r'(\b|[\.\+\-_])'
     else:
-        parts = [re.escape(part) for part in query.split() if part]
-        raw_pattern = r'.*[\s\.\+\-_]'.join(parts)
+        raw_pattern = r'.*[\s\.\+\-_]?'.join(re.escape(w) for w in words)
 
     try:
         regex = re.compile(raw_pattern, flags=re.IGNORECASE)
     except re.error:
         return [], '', 0
 
-    if use_caption:
-        search_filter = {'$or': [{'file_name': regex}, {'caption': regex}]}
-    else:
-        search_filter = {'file_name': regex}
-
+    search_filter = {'$or': [{'file_name': regex}, {'caption': regex}]} if use_caption else {'file_name': regex}
     if file_type:
         search_filter['file_type'] = file_type
 
-    res = await _run(search_filter)
-    SEARCH_CACHE[cache_key] = res
-    return res
+    files, next_offset, total_results = await _run(search_filter, rank_query=clean_query)
+    if total_results > 0 or len(words) <= 1:
+        res = (files, next_offset, total_results)
+        SEARCH_CACHE[cache_key] = res
+        return res
+
+    # 3. Unordered all-words lookahead regex (e.g. "2024 pushpa" matches "Pushpa 2 2024")
+    try:
+        unordered_pat = ''.join(f'(?=.*{re.escape(w)})' for w in words)
+        u_regex = re.compile(unordered_pat, flags=re.IGNORECASE)
+        u_filter = {'$or': [{'file_name': u_regex}, {'caption': u_regex}]} if use_caption else {'file_name': u_regex}
+        if file_type:
+            u_filter['file_type'] = file_type
+        res = await _run(u_filter, rank_query=clean_query)
+        SEARCH_CACHE[cache_key] = res
+        return res
+    except re.error:
+        return [], '', 0
 
 
 async def get_file_details(query):

@@ -202,6 +202,22 @@ async def get_search_results(query, file_type=None, max_results=10, offset=0, fi
                 files = _rank_results(files, rank_query)
         return files, next_offset, total_results
 
+    # 0. Instant 0-sec latest-to-oldest path when query is empty (e.g. "@botname ")
+    if not words:
+        empty_filter = {'file_type': file_type} if file_type else {}
+        if not file_type:
+            total_results = await Media.collection.estimated_document_count()
+        else:
+            total_results = await Media.count_documents(empty_filter)
+        if total_results == 0:
+            return [], '', 0
+        next_offset = offset + max_results
+        if next_offset >= total_results:
+            next_offset = ''
+        cursor = Media.find(empty_filter).sort('$natural', -1).skip(offset).limit(max_results)
+        files = await cursor.to_list(length=max_results)
+        return files, next_offset, total_results
+
     # 1. Fast & accurate AND $text search (all words required) when caption filter is off
     if words and not use_caption:
         and_terms = ' '.join(f'"{w.replace(chr(34), "")}"' for w in words)
@@ -215,9 +231,7 @@ async def get_search_results(query, file_type=None, max_results=10, offset=0, fi
             return res
 
     # 2. Ordered regex (handles partial words like "aveng" & caption filter)
-    if not words:
-        raw_pattern = '.'
-    elif len(words) == 1:
+    if len(words) == 1:
         escaped = re.escape(words[0])
         raw_pattern = r'(\b|[\.\+\-_])' + escaped + r'(\b|[\.\+\-_])'
     else:

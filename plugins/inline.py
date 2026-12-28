@@ -1,3 +1,4 @@
+import html
 import logging
 
 from pyrogram import Client, emoji
@@ -6,12 +7,14 @@ from pyrogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InlineQuery,
+    InlineQueryResultArticle,
     InlineQueryResultCachedAudio,
     InlineQueryResultCachedDocument,
     InlineQueryResultCachedVideo,
+    InputTextMessageContent,
 )
 
-from database.ia_filterdb import Media, get_search_results, invalidate_media_cache
+from database.ia_filterdb import get_search_results
 from info import ADMINS, AUTH_CHANNEL, AUTH_USERS, CACHE_TIME, CUSTOM_FILE_CAPTION
 from utils import get_bot_setting, get_size, is_maintenance_active, is_subscribed, temp
 
@@ -28,15 +31,42 @@ async def inline_users(query: InlineQuery):
     uid = query.from_user.id
     if uid in temp.BANNED_USERS:
         return False
-    if not get_bot_setting('INLINE_PUBLIC', True):
-        return uid in ADMINS or (AUTH_USERS and uid in AUTH_USERS)
-    if AUTH_USERS:
-        return uid in AUTH_USERS
-    return True
+    # When INLINE_PUBLIC is True, allow all non-banned users
+    if get_bot_setting('INLINE_PUBLIC', True):
+        return True
+    # When INLINE_PUBLIC is False (Admin Only), restrict to ADMINS and AUTH_USERS
+    return uid in ADMINS or (bool(AUTH_USERS) and uid in AUTH_USERS)
 
 
-async def _answer_safe(query, results, cache_time, switch_pm_text, switch_pm_parameter, next_offset=""):
-    """Answer inline query safely, isolating any bad file_id on DocumentInvalid."""
+def _build_article_fallback(files, reply_markup):
+    """Build guaranteed-renderable Article results if cached media fails DocumentInvalid."""
+    articles = []
+    for file in files:
+        title = (file.file_name or "Untitled")[:200]
+        size = get_size(file.file_size or 0)
+        safe_title = html.escape(title)
+        text = (
+            f"<b>📂 {safe_title}</b>\n"
+            f"<b>⚙️ Size:</b> <code>{size}</code>\n"
+            f"<b>📁 Type:</b> <code>{file.file_type or 'file'}</code>"
+        )
+        btn = InlineKeyboardMarkup([
+            [InlineKeyboardButton("📥 Get File", url=f"https://t.me/{temp.U_NAME}?start=file_{file.file_id}")],
+            *reply_markup.inline_keyboard,
+        ])
+        articles.append(
+            InlineQueryResultArticle(
+                title=title,
+                description=f"Size: {size} • Type: {file.file_type or 'file'}",
+                input_message_content=InputTextMessageContent(text),
+                reply_markup=btn,
+            )
+        )
+    return articles
+
+
+async def _answer_safe(query, results, cache_time, switch_pm_text, switch_pm_parameter, next_offset="", fallback_articles=None):
+    """Answer inline query safely, falling back to Article list on DocumentInvalid."""
     safe_text = _safe_pm_text(switch_pm_text)
     try:
         await query.answer(
@@ -51,49 +81,19 @@ async def _answer_safe(query, results, cache_time, switch_pm_text, switch_pm_par
     except QueryIdInvalid:
         return True
     except DocumentInvalid:
-        if not results:
-            return False
-        # Isolate valid items so 1 dead file_id never breaks the other results
-        valid_results = []
-        bad_ids = []
-        for item in results:
-            fid = getattr(item, 'document_file_id', None) or getattr(item, 'video_file_id', None) or getattr(item, 'audio_file_id', None)
+        if fallback_articles:
             try:
                 await query.answer(
-                    results=[item],
+                    results=fallback_articles,
                     is_personal=True,
                     cache_time=0,
                     switch_pm_text=safe_text,
                     switch_pm_parameter=switch_pm_parameter,
+                    next_offset=str(next_offset),
                 )
-                # Can't answer the same inline query twice once answered, so stop after first working item
-                valid_results.append(item)
-                break
-            except DocumentInvalid:
-                if fid:
-                    bad_ids.append(fid)
-            except QueryIdInvalid:
-                break
-
-        if bad_ids:
-            logger.warning(f"Removing {len(bad_ids)} invalid inline file_id(s) from DB: {bad_ids}")
-            try:
-                await Media.collection.delete_many({'_id': {'$in': bad_ids}})
-                invalidate_media_cache()
+                return True
             except Exception as e:
-                logger.warning(f"Failed to delete invalid file_ids: {e}")
-
-        if not valid_results:
-            try:
-                await query.answer(
-                    results=[],
-                    is_personal=True,
-                    cache_time=0,
-                    switch_pm_text="Some files are unavailable, try again",
-                    switch_pm_parameter="okay",
-                )
-            except QueryIdInvalid:
-                pass
+                logger.warning(f"Article fallback failed: {e}")
         return False
     except Exception as e:
         logger.exception(str(e))
@@ -161,7 +161,7 @@ async def answer(bot, query):
             pass
         return
 
-    effective_cache = 0 if (not string or not get_bot_setting('INLINE_PUBLIC', True) or AUTH_USERS or AUTH_CHANNEL) else CACHE_TIME
+    effective_cache = 0 if (not string or not get_bot_setting('INLINE_PUBLIC', True) or AUTH_CHANNEL) else CACHE_TIME
     offset = int(query.offset) if query.offset and query.offset.isdigit() else 0
     reply_markup = get_reply_markup(query=string)
     files, next_offset, total = await get_search_results(
@@ -224,7 +224,8 @@ async def answer(bot, query):
         switch_pm_text = f"{emoji.FILE_FOLDER} Results - {total}"
         if string:
             switch_pm_text += f" for {string}"
-        await _answer_safe(query, results, effective_cache, switch_pm_text, "start", next_offset)
+        fallback = _build_article_fallback(files, reply_markup)
+        await _answer_safe(query, results, effective_cache, switch_pm_text, "start", next_offset, fallback_articles=fallback)
     else:
         switch_pm_text = f'{emoji.CROSS_MARK} No results'
         if string:

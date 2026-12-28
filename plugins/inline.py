@@ -2,7 +2,7 @@ import html
 import logging
 
 from pyrogram import Client, emoji
-from pyrogram.errors.exceptions.bad_request_400 import DocumentInvalid, QueryIdInvalid
+from pyrogram.errors import BadRequest, QueryIdInvalid
 from pyrogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -39,7 +39,7 @@ async def inline_users(query: InlineQuery):
 
 
 def _build_article_fallback(files, reply_markup):
-    """Build guaranteed-renderable Article results if cached media fails DocumentInvalid."""
+    """Build guaranteed-renderable Article results if cached media fails Telegram validation."""
     articles = []
     for file in files:
         title = (file.file_name or "Untitled")[:200]
@@ -66,7 +66,7 @@ def _build_article_fallback(files, reply_markup):
 
 
 async def _answer_safe(query, results, cache_time, switch_pm_text, switch_pm_parameter, next_offset="", fallback_articles=None):
-    """Answer inline query safely, falling back to Article list on DocumentInvalid."""
+    """Answer inline query safely, falling back to Article list on any BadRequest (e.g. VideoContentTypeInvalid / DocumentInvalid)."""
     safe_text = _safe_pm_text(switch_pm_text)
     try:
         await query.answer(
@@ -80,7 +80,8 @@ async def _answer_safe(query, results, cache_time, switch_pm_text, switch_pm_par
         return True
     except QueryIdInvalid:
         return True
-    except DocumentInvalid:
+    except BadRequest as e:
+        logger.warning(f"Cached inline result rejected ({e}); using Article fallback.")
         if fallback_articles:
             try:
                 await query.answer(
@@ -92,8 +93,10 @@ async def _answer_safe(query, results, cache_time, switch_pm_text, switch_pm_par
                     next_offset=str(next_offset),
                 )
                 return True
-            except Exception as e:
-                logger.warning(f"Article fallback failed: {e}")
+            except QueryIdInvalid:
+                return True
+            except Exception as err:
+                logger.warning(f"Article fallback failed: {err}")
         return False
     except Exception as e:
         logger.exception(str(e))
@@ -190,7 +193,7 @@ async def answer(bot, query):
         f_caption = str(f_caption)[:1020]
 
         desc = f'Size: {size}\nType: {file.file_type}'
-        if file.file_type == "video":
+        if file.file_type == "video" and getattr(file, "mime_type", None) == "video/mp4":
             results.append(
                 InlineQueryResultCachedVideo(
                     video_file_id=file.file_id,

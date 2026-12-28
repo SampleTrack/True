@@ -475,6 +475,7 @@ def build_admin_settings_text() -> str:
     def _st(k):
         return "ON" if get_bot_setting(k, False) else "OFF"
 
+    inline_mode = "PUBLIC" if get_bot_setting('INLINE_PUBLIC', True) else "ADMIN ONLY"
     return (
         "<b>⚙️ Bot Settings Panel (v5.0)</b>\n"
         "<i>Tap any button below to toggle ON / OFF (stored in CAPS in DB):</i>\n\n"
@@ -484,7 +485,7 @@ def build_admin_settings_text() -> str:
         f"• <b>AUTO_DELETE:</b> <code>{_st('AUTO_DELETE')}</code> | <b>P_TTI_SHOW_OFF:</b> <code>{_st('P_TTI_SHOW_OFF')}</code>\n"
         f"• <b>MELCOW_NEW_USERS:</b> <code>{_st('MELCOW_NEW_USERS')}</code> | <b>MAINTENANCE_MODE:</b> <code>{_st('MAINTENANCE_MODE')}</code>\n"
         f"• <b>AUTO_PROMO:</b> <code>{_st('AUTO_PROMO')}</code> | <b>NEW_FILE_NOTIFY:</b> <code>{_st('NEW_FILE_NOTIFY')}</code>\n"
-        f"• <b>DELETE_DELAY_MIN:</b> <code>{get_bot_setting('DELETE_DELAY_MIN', 10)} min</code>\n"
+        f"• <b>INLINE_PUBLIC:</b> <code>{inline_mode}</code> | <b>DELETE_DELAY_MIN:</b> <code>{get_bot_setting('DELETE_DELAY_MIN', 10)} min</code>\n"
         f"• <b>Force-Sub:</b> <code>{AUTH_CHANNEL or 'OFF'}</code> | <b>Channels:</b> <code>{len(CHANNELS)}</code>"
     )
 
@@ -496,6 +497,7 @@ def build_admin_settings_markup() -> InlineKeyboardMarkup:
         return InlineKeyboardButton(f"{icon} {label}", callback_data=f"bset#toggle#{key}")
 
     delay = get_bot_setting('DELETE_DELAY_MIN', 10)
+    inline_btn_text = "🌐 Inline: Public" if get_bot_setting('INLINE_PUBLIC', True) else "🔒 Inline: Admin"
     return InlineKeyboardMarkup([
         [_btn("IS_VERIFY", "IS_VERIFY"), _btn("PM_FILTER_ON", "PM_FILTER_ON")],
         [_btn("CAPTION_FILTER", "USE_CAPTION_FILTER"), _btn("PROTECT_CONTENT", "PROTECT_CONTENT")],
@@ -504,11 +506,12 @@ def build_admin_settings_markup() -> InlineKeyboardMarkup:
         [_btn("WELCOME", "MELCOW_NEW_USERS"), _btn("MAINTENANCE", "MAINTENANCE_MODE")],
         [_btn("AUTO_PROMO", "AUTO_PROMO"), _btn("NEW_FILE_NOTIFY", "NEW_FILE_NOTIFY")],
         [
+            InlineKeyboardButton(inline_btn_text, callback_data="bset#toggle#INLINE_PUBLIC"),
             InlineKeyboardButton(f"⏱ Delay: {delay}m", callback_data="bset#cycle#DELETE_DELAY_MIN"),
-            InlineKeyboardButton("📢 Send Promo Now", callback_data="bset#promo_now#0"),
         ],
         [
+            InlineKeyboardButton("📢 Send Promo Now", callback_data="bset#promo_now#0"),
             InlineKeyboardButton("🔄 Reset Defaults", callback_data="bset#reset#0"),
-            InlineKeyboardButton("🏠 Admin Home", callback_data="start"),
         ],
+        [InlineKeyboardButton("🏠 Admin Home", callback_data="start")],
     ])

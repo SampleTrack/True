@@ -12,17 +12,23 @@ from pyrogram.types import (
 )
 
 from database.ia_filterdb import get_search_results
-from info import AUTH_CHANNEL, AUTH_USERS, CACHE_TIME, CUSTOM_FILE_CAPTION
-from utils import get_size, is_maintenance_active, is_subscribed, temp
+from info import ADMINS, AUTH_CHANNEL, AUTH_USERS, CACHE_TIME, CUSTOM_FILE_CAPTION
+from utils import get_bot_setting, get_size, is_maintenance_active, is_subscribed, temp
 
 logger = logging.getLogger(__name__)
-cache_time = 0 if AUTH_USERS or AUTH_CHANNEL else CACHE_TIME
 
 
 async def inline_users(query: InlineQuery):
+    if not query.from_user:
+        return False
+    uid = query.from_user.id
+    if uid in temp.BANNED_USERS:
+        return False
+    if not get_bot_setting('INLINE_PUBLIC', True):
+        return uid in ADMINS or (AUTH_USERS and uid in AUTH_USERS)
     if AUTH_USERS:
-        return bool(query.from_user and query.from_user.id in AUTH_USERS)
-    return bool(query.from_user and query.from_user.id not in temp.BANNED_USERS)
+        return uid in AUTH_USERS
+    return True
 
 
 @Client.on_inline_query()
@@ -40,7 +46,7 @@ async def answer(bot, query):
         await query.answer(
             results=[],
             cache_time=0,
-            switch_pm_text='Not authorized to use inline search',
+            switch_pm_text='🔒 Inline search is restricted to admins',
             switch_pm_parameter="start",
         )
         return
@@ -54,6 +60,7 @@ async def answer(bot, query):
         )
         return
 
+    effective_cache = 0 if (not get_bot_setting('INLINE_PUBLIC', True) or AUTH_USERS or AUTH_CHANNEL) else CACHE_TIME
     results = []
     if '|' in query.query:
         string, file_type = query.query.split('|', maxsplit=1)
@@ -126,7 +133,7 @@ async def answer(bot, query):
             await query.answer(
                 results=results,
                 is_personal=True,
-                cache_time=cache_time,
+                cache_time=effective_cache,
                 switch_pm_text=switch_pm_text,
                 switch_pm_parameter="start",
                 next_offset=str(next_offset),
@@ -145,7 +152,7 @@ async def answer(bot, query):
         await query.answer(
             results=[],
             is_personal=True,
-            cache_time=cache_time,
+            cache_time=effective_cache,
             switch_pm_text=switch_pm_text,
             switch_pm_parameter="okay",
         )

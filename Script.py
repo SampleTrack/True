@@ -18,11 +18,18 @@ class script(object):
         "⚠️ **Membership is required** to verify your account and prevent bot abuse."
     )
 
-    STATUS_TXT = """★ 𝚃𝙾𝚃𝙰𝙻 𝙵𝙸𝙻𝙴𝚂: <code>{}</code>
-★ 𝚃𝙾𝚃𝙰𝙻 𝚄𝚂𝙴𝚁𝚂: <code>{}</code>
-★ 𝚃𝙾𝚃𝙰𝙻 𝙲𝙷𝙰𝚃𝚂: <code>{}</code>
-★ 𝚄𝚂𝙴𝙳 𝚂𝚃𝙾𝚁𝙰𝙶𝙴: <code>{}</code>
-★ 𝙵𝚁𝙴𝙴 𝚂𝚃𝙾𝚁𝙰𝙶𝙴: <code>{}</code>"""
+    STATUS_TXT = """<b>📊 Bot & Database Stats (Accurate)</b>
+
+★ <b>Total Files:</b> <code>{files:,}</code>
+★ <b>Total Users:</b> <code>{users:,}</code> (Banned: <code>{banned:,}</code>)
+★ <b>Today Users:</b> <code>{today_users:,}</code> | <b>Active Today:</b> <code>{active_users:,}</code>
+★ <b>Total Chats:</b> <code>{chats:,}</code> (Disabled: <code>{disabled:,}</code> | Today: <code>{today_chats:,}</code>)
+
+<b>💾 MongoDB Storage:</b>
+• <b>Data Size:</b> <code>{data_size}</code>
+• <b>Index Size:</b> <code>{index_size}</code>
+• <b>Disk Used (Storage + Index):</b> <code>{disk_used}</code>
+• <b>Free (512 MB Atlas):</b> <code>{free_size}</code>"""
 
     VERIFY_MSG = """
 Hey {a}💕

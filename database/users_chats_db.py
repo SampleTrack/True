@@ -256,7 +256,21 @@ class Database:
         return self.grp.find({})
 
     async def get_db_size(self):
-        return (await self.db.command("dbstats"))['dataSize']
+        stats = await self.db.command("dbstats")
+        return stats.get('storageSize', 0) + stats.get('indexSize', 0)
+
+    async def get_db_stats(self):
+        stats = await self.db.command("dbstats")
+        data_size = stats.get('dataSize', 0)
+        storage_size = stats.get('storageSize', 0)
+        index_size = stats.get('indexSize', 0)
+        total_size = stats.get('totalSize', storage_size + index_size)
+        return {
+            'data_size': data_size,
+            'storage_size': storage_size,
+            'index_size': index_size,
+            'total_size': total_size,
+        }
 
     async def get_user_group_audit_stats(self):
         """Count corrupt and duplicate user/group documents."""

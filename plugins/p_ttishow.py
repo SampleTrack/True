@@ -1,3 +1,4 @@
+import asyncio
 import os
 
 from pyrogram import Client, enums, filters
@@ -151,12 +152,47 @@ async def re_enable_chat(bot, message):
 @Client.on_message(filters.command('stats') & filters.user(ADMINS))
 async def get_ststs(bot, message):
     rju = await message.reply('Fetching stats..')
-    total_users = await db.total_users_count()
-    totl_chats = await db.total_chat_count()
-    files = await Media.count_documents()
-    size = await db.get_db_size()
-    free = max(0, 536870912 - size)
-    await rju.edit(script.STATUS_TXT.format(files, total_users, totl_chats, get_size(size), get_size(free)))
+    today = ist_now().date()
+    (
+        total_users,
+        banned_users,
+        today_users,
+        bot_status,
+        total_chats,
+        disabled_chats,
+        today_chats,
+        files,
+        db_stats,
+    ) = await asyncio.gather(
+        db.total_users_count(),
+        db.col.count_documents({'ban_status.is_banned': True}),
+        db.daily_users_count(today),
+        db.get_bot_status(),
+        db.total_chat_count(),
+        db.grp.count_documents({'chat_status.is_disabled': True}),
+        db.daily_chats_count(today),
+        Media.collection.count_documents({}),
+        db.get_db_stats(),
+    )
+    disk_used = db_stats['total_size']
+    free = max(0, 536870912 - disk_used)
+    await rju.edit(
+        script.STATUS_TXT.format(
+            files=files,
+            users=total_users,
+            banned=banned_users,
+            today_users=today_users,
+            active_users=bot_status['daily_active_users'],
+            chats=total_chats,
+            disabled=disabled_chats,
+            today_chats=today_chats,
+            data_size=get_size(db_stats['data_size']),
+            index_size=get_size(db_stats['index_size']),
+            disk_used=get_size(disk_used),
+            free_size=get_size(free),
+        ),
+        parse_mode=enums.ParseMode.HTML,
+    )
 
 
 @Client.on_message(filters.command('invite') & filters.user(ADMINS))

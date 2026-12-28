@@ -15,22 +15,14 @@ from pyrogram.errors import UserNotParticipant
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from Script import script
-from database.users_chats_db import IST, db, ist_now
+from database.users_chats_db import DEFAULT_BOT_SETTINGS, IST, db, ist_now
 from info import (
     ADMINS,
     AUTH_CHANNEL,
-    AUTO_DELETE,
     CHANNELS,
-    FILE_CHANNEL,
-    IS_VERIFY,
     LOG_CHANNEL,
-    PM_FILTER_ON,
-    PROTECT_CONTENT,
-    SINGLE_BUTTON,
-    SPELL_CHECK_REPLY,
     SUPPORT_CHAT,
     UPDATE_CHANNEL,
-    USE_CAPTION_FILTER,
 )
 
 logger = logging.getLogger(__name__)
@@ -122,6 +114,7 @@ class temp(object):
     GROUPS_CANCEL = False
     SETTINGS = TTLCache(maxsize=1000, ttl=3600)
     VERIFY = TTLCache(maxsize=5000, ttl=12 * 3600)
+    BOT_SETTINGS = dict(DEFAULT_BOT_SETTINGS)
 
 
 async def get_http_session() -> aiohttp.ClientSession:
@@ -447,19 +440,75 @@ def build_home_screen(user):
     return text, InlineKeyboardMarkup(buttons)
 
 
+def get_bot_setting(key: str, default=None):
+    """Read a global bot setting (UPPERCASE key) from RAM cache."""
+    upper_key = str(key).upper()
+    if upper_key in temp.BOT_SETTINGS:
+        return temp.BOT_SETTINGS[upper_key]
+    return DEFAULT_BOT_SETTINGS.get(upper_key, default)
+
+
+async def refresh_bot_settings() -> dict:
+    """Load global CAPS bot settings from MongoDB into RAM."""
+    temp.BOT_SETTINGS = await db.get_bot_settings()
+    return temp.BOT_SETTINGS
+
+
+async def set_bot_setting(key: str, value):
+    """Persist an UPPERCASE bot setting to MongoDB and update RAM immediately."""
+    upper_key = str(key).upper()
+    temp.BOT_SETTINGS[upper_key] = value
+    await db.update_bot_setting(upper_key, value)
+
+
+def is_maintenance_active(user_id: Optional[int] = None) -> bool:
+    """Return True if MAINTENANCE_MODE is ON and user is not an admin."""
+    if not get_bot_setting('MAINTENANCE_MODE', False):
+        return False
+    if user_id and user_id in ADMINS:
+        return False
+    return True
+
+
 def build_admin_settings_text() -> str:
-    """Return safe, non-secret bot configuration summary for admins."""
+    """Return safe, non-secret live bot configuration summary for admins."""
+    def _st(k):
+        return "ON" if get_bot_setting(k, False) else "OFF"
+
     return (
-        "<b>⚙️ Active Bot Settings (v5.0)</b>\n\n"
-        f"• <b>Verification:</b> <code>{'ON' if IS_VERIFY else 'OFF'}</code>\n"
-        f"• <b>PM Filter:</b> <code>{'ON' if PM_FILTER_ON else 'OFF'}</code>\n"
-        f"• <b>Caption Filter:</b> <code>{'ON' if USE_CAPTION_FILTER else 'OFF'}</code>\n"
-        f"• <b>Protect Content:</b> <code>{'ON' if PROTECT_CONTENT else 'OFF'}</code>\n"
-        f"• <b>Single Button:</b> <code>{'ON' if SINGLE_BUTTON else 'OFF'}</code>\n"
-        f"• <b>Spell Check:</b> <code>{'ON' if SPELL_CHECK_REPLY else 'OFF'}</code>\n"
-        f"• <b>Auto Delete Default:</b> <code>{'ON' if AUTO_DELETE else 'OFF'}</code>\n"
-        f"• <b>Force-Sub Channel:</b> <code>{AUTH_CHANNEL or 'Disabled'}</code>\n"
-        f"• <b>File Channel:</b> <code>{FILE_CHANNEL or 'Direct PM'}</code>\n"
-        f"• <b>Indexed Channels:</b> <code>{len(CHANNELS)}</code>\n"
-        f"• <b>Total Admins:</b> <code>{len(ADMINS)}</code>"
+        "<b>⚙️ Bot Settings Panel (v5.0)</b>\n"
+        "<i>Tap any button below to toggle ON / OFF (stored in CAPS in DB):</i>\n\n"
+        f"• <b>IS_VERIFY:</b> <code>{_st('IS_VERIFY')}</code> | <b>PM_FILTER_ON:</b> <code>{_st('PM_FILTER_ON')}</code>\n"
+        f"• <b>USE_CAPTION_FILTER:</b> <code>{_st('USE_CAPTION_FILTER')}</code> | <b>PROTECT_CONTENT:</b> <code>{_st('PROTECT_CONTENT')}</code>\n"
+        f"• <b>SINGLE_BUTTON:</b> <code>{_st('SINGLE_BUTTON')}</code> | <b>SPELL_CHECK_REPLY:</b> <code>{_st('SPELL_CHECK_REPLY')}</code>\n"
+        f"• <b>AUTO_DELETE:</b> <code>{_st('AUTO_DELETE')}</code> | <b>P_TTI_SHOW_OFF:</b> <code>{_st('P_TTI_SHOW_OFF')}</code>\n"
+        f"• <b>MELCOW_NEW_USERS:</b> <code>{_st('MELCOW_NEW_USERS')}</code> | <b>MAINTENANCE_MODE:</b> <code>{_st('MAINTENANCE_MODE')}</code>\n"
+        f"• <b>AUTO_PROMO:</b> <code>{_st('AUTO_PROMO')}</code> | <b>NEW_FILE_NOTIFY:</b> <code>{_st('NEW_FILE_NOTIFY')}</code>\n"
+        f"• <b>DELETE_DELAY_MIN:</b> <code>{get_bot_setting('DELETE_DELAY_MIN', 10)} min</code>\n"
+        f"• <b>Force-Sub:</b> <code>{AUTH_CHANNEL or 'OFF'}</code> | <b>Channels:</b> <code>{len(CHANNELS)}</code>"
     )
+
+
+def build_admin_settings_markup() -> InlineKeyboardMarkup:
+    """Build 1-tap toggle keyboard for all CAPS bot settings."""
+    def _btn(label: str, key: str):
+        icon = "✅" if get_bot_setting(key, False) else "❌"
+        return InlineKeyboardButton(f"{icon} {label}", callback_data=f"bset#toggle#{key}")
+
+    delay = get_bot_setting('DELETE_DELAY_MIN', 10)
+    return InlineKeyboardMarkup([
+        [_btn("IS_VERIFY", "IS_VERIFY"), _btn("PM_FILTER_ON", "PM_FILTER_ON")],
+        [_btn("CAPTION_FILTER", "USE_CAPTION_FILTER"), _btn("PROTECT_CONTENT", "PROTECT_CONTENT")],
+        [_btn("SINGLE_BUTTON", "SINGLE_BUTTON"), _btn("SPELL_CHECK", "SPELL_CHECK_REPLY")],
+        [_btn("AUTO_DELETE", "AUTO_DELETE"), _btn("P_TTI_SHOW_OFF", "P_TTI_SHOW_OFF")],
+        [_btn("WELCOME", "MELCOW_NEW_USERS"), _btn("MAINTENANCE", "MAINTENANCE_MODE")],
+        [_btn("AUTO_PROMO", "AUTO_PROMO"), _btn("NEW_FILE_NOTIFY", "NEW_FILE_NOTIFY")],
+        [
+            InlineKeyboardButton(f"⏱ Delay: {delay}m", callback_data="bset#cycle#DELETE_DELAY_MIN"),
+            InlineKeyboardButton("📢 Send Promo Now", callback_data="bset#promo_now#0"),
+        ],
+        [
+            InlineKeyboardButton("🔄 Reset Defaults", callback_data="bset#reset#0"),
+            InlineKeyboardButton("🏠 Admin Home", callback_data="start"),
+        ],
+    ])

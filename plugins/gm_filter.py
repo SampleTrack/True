@@ -17,14 +17,17 @@ from plugins.dbclean import _build_report
 from utils import (
     LANGUAGE_ALERTS,
     TTLCache,
+    build_admin_settings_markup,
     build_admin_settings_text,
     build_home_screen,
     check_verification,
+    get_bot_setting,
     get_settings,
     get_size,
     get_spell_suggestions,
     get_token,
     get_verify_status,
+    is_maintenance_active,
     is_subscribed,
     safe_delete,
     temp,
@@ -38,7 +41,11 @@ SPELL_CHECK = TTLCache(maxsize=2000, ttl=900)
 USER_SPAM_CACHE = TTLCache(maxsize=5000, ttl=600)
 ADMIN_CACHE = TTLCache(maxsize=1000, ttl=300)
 CLEAN_GROUP_STOP = set()
-DELETE_DELAY = 600  # Auto-delete lifetime (10 minutes)
+
+
+def _gm_delay() -> int:
+    return max(1, int(get_bot_setting('DELETE_DELAY_MIN', 10) or 10)) * 60
+
 
 LINK_RE = re.compile(r"(https?://|t\.me/|telegram\.me/|telegram\.dog/|www\.)\S+", re.IGNORECASE)
 MENTION_RE = re.compile(r"@[a-zA-Z0-9_]{3,}")
@@ -88,7 +95,7 @@ async def deliver_file(client, query, file_id, ident, settings):
     title = file.file_name
     size = get_size(file.file_size)
 
-    if IS_VERIFY and not await check_verification(client, query.from_user):
+    if get_bot_setting('IS_VERIFY', IS_VERIFY) and not await check_verification(client, query.from_user):
         token_url = await get_token(client, query.from_user, f"https://telegram.me/{temp.U_NAME}?start=", file_id)
         if not token_url:
             return await query.answer(
@@ -106,7 +113,7 @@ async def deliver_file(client, query, file_id, ident, settings):
                 parse_mode=enums.ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(btn),
             )
-            asyncio.create_task(safe_delete(verify_msg, DELETE_DELAY))
+            asyncio.create_task(safe_delete(verify_msg, _gm_delay()))
             return await query.answer("Verification required! Check private messages.", show_alert=True)
         except (UserIsBlocked, PeerIdInvalid):
             return await query.answer(url=f"https://t.me/{temp.U_NAME}?start={ident}_{file_id}")
@@ -137,7 +144,7 @@ async def deliver_file(client, query, file_id, ident, settings):
                     ]),
                 )
                 await query.answer('File routed to File Channel successfully!')
-                asyncio.create_task(safe_delete(info_msg, DELETE_DELAY))
+                asyncio.create_task(safe_delete(info_msg, _gm_delay()))
             except SlowmodeWait as e:
                 if e.value <= 5:
                     await asyncio.sleep(e.value)
@@ -150,10 +157,10 @@ async def deliver_file(client, query, file_id, ident, settings):
                         ]),
                     )
                     await query.answer('File routed to File Channel successfully!')
-                    asyncio.create_task(safe_delete(info_msg, DELETE_DELAY))
+                    asyncio.create_task(safe_delete(info_msg, _gm_delay()))
                 else:
                     await query.answer(url=file_send.link)
-            asyncio.create_task(safe_delete(file_send, DELETE_DELAY))
+            asyncio.create_task(safe_delete(file_send, _gm_delay()))
         else:
             await client.send_cached_media(
                 chat_id=query.from_user.id,
@@ -327,6 +334,9 @@ async def give_filter(client, message):
     user_id = message.from_user.id
     chat_id = message.chat.id
 
+    if is_maintenance_active(user_id):
+        return
+
     asyncio.create_task(db.track_user_activity(user_id, message.from_user.first_name or "User"))
 
     is_user_admin = await is_admin(client, chat_id, user_id)
@@ -364,8 +374,8 @@ async def give_filter(client, message):
         else:
             USER_SPAM_CACHE[cache_key] = (text_lower, 1)
 
-        # Clean all non-admin old messages after DELETE_DELAY (admins & owners are exempt)
-        asyncio.create_task(safe_delete(message, DELETE_DELAY))
+        # Clean all non-admin old messages after _gm_delay() (admins & owners are exempt)
+        asyncio.create_task(safe_delete(message, _gm_delay()))
     else:
         if not message.text:
             return
@@ -419,8 +429,8 @@ async def auto_filter(client, msg, spoll=False, search=None):
             parse_mode=enums.ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup(btn),
         )
-        asyncio.create_task(safe_delete(message, DELETE_DELAY))
-        asyncio.create_task(safe_delete(status_msg, DELETE_DELAY))
+        asyncio.create_task(safe_delete(message, _gm_delay()))
+        asyncio.create_task(safe_delete(status_msg, _gm_delay()))
     else:
         status_msg = await msg.message.edit_text(
             cap,
@@ -428,8 +438,8 @@ async def auto_filter(client, msg, spoll=False, search=None):
             reply_markup=InlineKeyboardMarkup(btn),
         )
         if message:
-            asyncio.create_task(safe_delete(message, DELETE_DELAY))
-        asyncio.create_task(safe_delete(status_msg, DELETE_DELAY))
+            asyncio.create_task(safe_delete(message, _gm_delay()))
+        asyncio.create_task(safe_delete(status_msg, _gm_delay()))
 
 
 @Client.on_callback_query(filters.regex(r"^next"))
@@ -517,6 +527,9 @@ async def cb_handler(client: Client, query: CallbackQuery):
         await query.answer()
         return
 
+    if is_maintenance_active(query.from_user.id if query.from_user else None):
+        return await query.answer("🛠️ Bot is currently under maintenance.", show_alert=True)
+
     if query.data.startswith(("file", "checksub")):
         if "#" not in query.data:
             return await query.answer("Invalid button data.", show_alert=True)
@@ -569,7 +582,7 @@ async def cb_handler(client: Client, query: CallbackQuery):
         verify_status = await get_verify_status(query.from_user.id)
         expire_date = verify_status.get("date", "N/A")
         expire_time = verify_status.get("time", "N/A")
-        if not IS_VERIFY:
+        if not get_bot_setting('IS_VERIFY', IS_VERIFY):
             text = "<b>🔐 Verification:</b> Currently <code>OFF</code> (free access)."
         elif await check_verification(client, query.from_user):
             text = f"<b>🔐 Status: Verified ☑</b>\n\n• <b>Expire Date:</b> <code>{expire_date}</code>\n• <b>Expire Time:</b> <code>{expire_time}</code>"
@@ -589,7 +602,7 @@ async def cb_handler(client: Client, query: CallbackQuery):
         back_btns = [[InlineKeyboardButton('🏠 Admin Home', callback_data='start'), InlineKeyboardButton('🔐 Close', callback_data='close_data')]]
         if query.data == "admin_settings":
             text = build_admin_settings_text()
-            markup = InlineKeyboardMarkup(back_btns)
+            markup = build_admin_settings_markup()
         elif query.data == "admin_cmds":
             text = script.ADMIN_CMDS_TXT
             markup = InlineKeyboardMarkup(back_btns)

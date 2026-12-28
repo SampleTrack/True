@@ -13,7 +13,7 @@ from pyrogram.types import (
 
 from database.ia_filterdb import get_search_results
 from info import AUTH_CHANNEL, AUTH_USERS, CACHE_TIME, CUSTOM_FILE_CAPTION
-from utils import get_size, is_subscribed, temp
+from utils import get_size, is_maintenance_active, is_subscribed, temp
 
 logger = logging.getLogger(__name__)
 cache_time = 0 if AUTH_USERS or AUTH_CHANNEL else CACHE_TIME
@@ -28,6 +28,14 @@ async def inline_users(query: InlineQuery):
 @Client.on_inline_query()
 async def answer(bot, query):
     """Show search results for given inline query"""
+    if is_maintenance_active(query.from_user.id if query.from_user else None):
+        await query.answer(
+            results=[],
+            cache_time=0,
+            switch_pm_text='🛠️ Bot is under maintenance',
+            switch_pm_parameter="start",
+        )
+        return
     if not await inline_users(query):
         await query.answer(
             results=[],

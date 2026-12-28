@@ -1,6 +1,8 @@
 from pyrogram import Client, filters
+
+from database.ia_filterdb import save_file, unpack_new_file_id
 from info import CHANNELS
-from database.ia_filterdb import save_file
+from plugins.automation import queue_new_file_notify
 
 media_filter = filters.document | filters.video | filters.audio
 
@@ -17,4 +19,8 @@ async def media(bot, message):
 
     media.file_type = file_type
     media.caption = message.caption
-    await save_file(media)
+    saved, _ = await save_file(media)
+    if saved:
+        file_id, _ = unpack_new_file_id(media.file_id)
+        file_name = media.file_name or (media.caption[:100] if media.caption else "New File")
+        queue_new_file_notify(file_name, getattr(media, "file_size", 0), file_id)

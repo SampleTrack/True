@@ -145,6 +145,9 @@ python bot.py
 | `/delete` | Delete a file from the database (reply to file) |
 | `/dbclean` | Inspect size breakdown and clean corrupt/duplicate/<100MB/audio media & corrupt users/groups |
 | `/cleangroup` | Delete group messages from 1 (or replied message) to latest |
+| `/cleanpm` | Purge bot PM messages (up to 48h Telegram limit) |
+| `/settings` | Interactive CAPS bot settings & maintenance mode panel |
+| `/addpromo` / `/listpromo` / `/delpromo` | Manage custom group promo texts |
 
 ---
 
@@ -152,24 +155,25 @@ python bot.py
 
 ```
 .
-├── bot.py                  # Entry point — Bot class, startup, report scheduler
+├── bot.py                  # Entry point — Bot class, startup, report & automation tasks
 ├── info.py                 # All config via environment variables
-├── utils.py                # Shared helpers, TTLCache, HTTP session, verification logic
+├── utils.py                # Shared helpers, TTLCache, HTTP session, settings & verification
 ├── Script.py               # All bot message templates
 ├── requirements.txt        # Python dependencies
 ├── logging.conf            # Rotating file + console logging configuration
 ├── database/
 │   ├── ia_filterdb.py      # Media indexing and search (MongoDB + umongo)
-│   └── users_chats_db.py   # Users, groups, bans, settings, verification, indexes
+│   └── users_chats_db.py   # Users, groups, bans, CAPS settings, promo texts, indexes
 └── plugins/
     ├── __init__.py         # Aiohttp web server setup
     ├── route.py            # Health-check route
+    ├── automation.py       # /settings UI, /cleanpm, auto-promo, new-file notifications
     ├── banned.py           # Banned user/chat filters
     ├── broadcast.py        # Broadcast to users and groups
     ├── channel.py          # Auto-save media from indexed channels
     ├── commands.py         # /start, file delivery, batch/DSTORE, verify, admin utils
     ├── dbclean.py          # /dbclean size breakdown & database cleanup
-    ├── gm_filter.py        # Group auto-filter, callbacks, spell-check
+    ├── gm_filter.py        # Group auto-filter, /cleangroup, callbacks, spell-check
     ├── inline.py           # Inline query handler
     ├── p_ttishow.py        # Group join logging, admin group/user commands
     └── pm_filter.py        # PM auto-filter for admins & authorized users

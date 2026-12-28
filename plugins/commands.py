@@ -31,9 +31,11 @@ from utils import (
     build_home_screen,
     check_token,
     check_verification,
+    get_bot_setting,
     get_size,
     get_token,
     get_verify_status,
+    is_maintenance_active,
     is_subscribed,
     temp,
     verify_user,
@@ -47,6 +49,11 @@ BATCH_FILES = TTLCache(maxsize=100, ttl=3600)
 @Client.on_message(filters.command("start") & filters.incoming)
 async def start(client, message):
     if not message.from_user:
+        return
+
+    if is_maintenance_active(message.from_user.id):
+        if message.chat.type == enums.ChatType.PRIVATE:
+            await message.reply_text("🛠️ <b>Bot is currently under maintenance.</b>\nPlease try again later.", parse_mode=enums.ParseMode.HTML)
         return
 
     if not await db.is_user_exist(message.from_user.id):
@@ -238,16 +245,17 @@ async def start(client, message):
 
     elif prefix == "verify":
         parts = data.split("-", 3)
+        protect_flag = bool(get_bot_setting('PROTECT_CONTENT', PROTECT_CONTENT))
         if len(parts) < 4:
             return await message.reply_text(
                 text="<b>Invalid or Expired Link!</b>",
-                protect_content=PROTECT_CONTENT,
+                protect_content=protect_flag,
             )
         _, userid, token, fileid = parts
         if str(message.from_user.id) != str(userid):
             return await message.reply_text(
                 text="<b>Invalid or Expired Link!</b>",
-                protect_content=PROTECT_CONTENT,
+                protect_content=protect_flag,
             )
         is_valid = await check_token(client, message.from_user, token)
         if is_valid:
@@ -257,17 +265,17 @@ async def start(client, message):
             buttons.append([InlineKeyboardButton("Other Bots", url='https://t.me/BraveBots/6')])
             await message.reply_text(
                 text=script.VERIFY_SUC.format(a=message.from_user.mention),
-                protect_content=PROTECT_CONTENT,
+                protect_content=protect_flag,
                 reply_markup=InlineKeyboardMarkup(buttons),
             )
             await verify_user(client, message.from_user, token)
             return
         return await message.reply_text(
             text="<b>Invalid or Expired Link!</b>",
-            protect_content=PROTECT_CONTENT,
+            protect_content=protect_flag,
         )
 
-    if IS_VERIFY and not await check_verification(client, message.from_user):
+    if get_bot_setting('IS_VERIFY', IS_VERIFY) and not await check_verification(client, message.from_user):
         token_url = await get_token(client, message.from_user, f"https://telegram.me/{temp.U_NAME}?start=", file_id)
         if not token_url:
             return await message.reply_text(

@@ -26,9 +26,11 @@ from utils import (
     LANGUAGE_ALERTS,
     TTLCache,
     check_verification,
+    get_bot_setting,
     get_size,
     get_spell_suggestions,
     get_token,
+    is_maintenance_active,
     is_subscribed,
     safe_delete,
     temp,
@@ -39,10 +41,13 @@ logger.setLevel(logging.ERROR)
 
 PM_BUTTONS = TTLCache(maxsize=1000, ttl=900)
 PM_SPELL_CHECK = TTLCache(maxsize=1000, ttl=900)
-DELETE_DELAY = 600  # 10 minutes lifetime for media links and messages
 
 LINK_RE = re.compile(r"(https?://|t\.me/|telegram\.me/|telegram\.dog/|www\.)\S+", re.IGNORECASE)
 IGNORE_TEXTS = {"hi", "hello", "ok", "hmm", "thanks", "thank you", "good morning", "good night", "yes", "no", "lol"}
+
+
+def _pm_delay() -> int:
+    return max(1, int(get_bot_setting('DELETE_DELAY_MIN', 10) or 10)) * 60
 
 
 def generate_pm_buttons(files, pre):
@@ -55,12 +60,15 @@ def generate_pm_buttons(files, pre):
 
 @Client.on_message(filters.private & filters.text & filters.incoming & ~filters.regex(r'^/'))
 async def pm_filter_handler(client, message):
-    if not PM_FILTER_ON:
+    if not get_bot_setting('PM_FILTER_ON', PM_FILTER_ON):
         return
 
     if not message.from_user:
         return
     user_id = message.from_user.id
+
+    if is_maintenance_active(user_id):
+        return await message.reply_text("🛠️ <b>Bot is currently under maintenance.</b>\nPlease try again later.", parse_mode=enums.ParseMode.HTML)
 
     # Authorization guard (Admins & Authorized Users)
     if user_id not in ADMINS and user_id not in AUTH_USERS:
@@ -84,7 +92,7 @@ async def pm_filter_handler(client, message):
     if not search:
         return
 
-    asyncio.create_task(safe_delete(message, DELETE_DELAY))
+    asyncio.create_task(safe_delete(message, _pm_delay()))
     await execute_pm_filter(client, message, search)
 
 
@@ -122,12 +130,12 @@ async def execute_pm_filter(client, message, search, spoll_string=None):
         reply_markup=InlineKeyboardMarkup(btn),
         reply_to_message_id=message.id,
     )
-    asyncio.create_task(safe_delete(result_msg, DELETE_DELAY))
+    asyncio.create_task(safe_delete(result_msg, _pm_delay()))
 
 
 @Client.on_callback_query(filters.regex(r"^pmnext"))
 async def pm_next_page(bot, query):
-    if not PM_FILTER_ON:
+    if not get_bot_setting('PM_FILTER_ON', PM_FILTER_ON):
         return await query.answer("PM Filter is currently disabled.", show_alert=True)
 
     parts = query.data.split("_")
@@ -168,6 +176,8 @@ async def pm_next_page(bot, query):
 
 @Client.on_callback_query(filters.regex(r"^pmfile"))
 async def pm_file_delivery(client, query):
+    if is_maintenance_active(query.from_user.id):
+        return await query.answer("🛠️ Bot is currently under maintenance.", show_alert=True)
     if "#" not in query.data:
         return await query.answer("Invalid button data.", show_alert=True)
     _, file_id = query.data.split("#", 1)
@@ -187,7 +197,7 @@ async def pm_file_delivery(client, query):
     title = file.file_name
     size = get_size(file.file_size)
 
-    if IS_VERIFY and not await check_verification(client, query.from_user):
+    if get_bot_setting('IS_VERIFY', IS_VERIFY) and not await check_verification(client, query.from_user):
         token_url = await get_token(client, query.from_user, f"https://telegram.me/{temp.U_NAME}?start=", file_id)
         if not token_url:
             return await query.answer(
@@ -204,17 +214,18 @@ async def pm_file_delivery(client, query):
             parse_mode=enums.ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup(btn),
         )
-        asyncio.create_task(safe_delete(verify_msg, DELETE_DELAY))
+        asyncio.create_task(safe_delete(verify_msg, _pm_delay()))
         return await query.answer("Verification required! Complete check inside PM.", show_alert=True)
 
     safe_title = html.escape(str(title))
+    protect = bool(get_bot_setting('PROTECT_CONTENT', PROTECT_CONTENT))
     try:
         if FILE_CHANNEL:
             file_send = await client.send_cached_media(
                 chat_id=FILE_CHANNEL,
                 file_id=file_id,
                 caption=f"<b>File Name:</b> <code>{safe_title}</code>\n<b>Size:</b> {size}",
-                protect_content=PROTECT_CONTENT,
+                protect_content=protect,
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton("Update Channel", url=UPDATE_CHANNEL)],
                     [InlineKeyboardButton('Hindi', 'pm_hin'), InlineKeyboardButton('Marathi', 'pm_mar'), InlineKeyboardButton('Telugu', 'pm_tel')],
@@ -229,14 +240,14 @@ async def pm_file_delivery(client, query):
                 ]),
             )
             await query.answer('File delivered successfully!')
-            asyncio.create_task(safe_delete(info_msg, DELETE_DELAY))
-            asyncio.create_task(safe_delete(file_send, DELETE_DELAY))
+            asyncio.create_task(safe_delete(info_msg, _pm_delay()))
+            asyncio.create_task(safe_delete(file_send, _pm_delay()))
         else:
             await client.send_cached_media(
                 chat_id=user_id,
                 file_id=file_id,
                 caption=f"<b>File Name:</b> <code>{safe_title}</code>\n<b>Size:</b> {size}",
-                protect_content=PROTECT_CONTENT,
+                protect_content=protect,
                 parse_mode=enums.ParseMode.HTML,
             )
             await query.answer('File delivered successfully!')
@@ -308,4 +319,4 @@ async def pm_spell_check_handler(client, msg):
         reply_to_message_id=msg.id,
     )
     PM_SPELL_CHECK[reply_msg.id] = movielist
-    asyncio.create_task(safe_delete(reply_msg, DELETE_DELAY))
+    asyncio.create_task(safe_delete(reply_msg, _pm_delay()))

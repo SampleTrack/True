@@ -8,16 +8,38 @@ from info import (
     DATABASE_NAME,
     DATABASE_URI,
     AUTO_DELETE,
+    IS_VERIFY,
     MELCOW_NEW_USERS,
+    PM_FILTER_ON,
     P_TTI_SHOW_OFF,
     SINGLE_BUTTON,
     SPELL_CHECK_REPLY,
     PROTECT_CONTENT,
+    USE_CAPTION_FILTER,
 )
 
 logger = logging.getLogger(__name__)
 IST = pytz.timezone('Asia/Kolkata')
 ACTIVITY_CACHE_TTL = 300  # 5 minutes in seconds
+
+DEFAULT_BOT_SETTINGS = {
+    'IS_VERIFY': IS_VERIFY,
+    'PM_FILTER_ON': PM_FILTER_ON,
+    'USE_CAPTION_FILTER': USE_CAPTION_FILTER,
+    'PROTECT_CONTENT': PROTECT_CONTENT,
+    'SINGLE_BUTTON': SINGLE_BUTTON,
+    'SPELL_CHECK_REPLY': SPELL_CHECK_REPLY,
+    'AUTO_DELETE': AUTO_DELETE,
+    'P_TTI_SHOW_OFF': P_TTI_SHOW_OFF,
+    'MELCOW_NEW_USERS': MELCOW_NEW_USERS,
+    'MAINTENANCE_MODE': False,
+    'AUTO_PROMO': False,
+    'NEW_FILE_NOTIFY': False,
+    'DELETE_DELAY_MIN': 10,
+    'PROMO_INTERVAL_HOURS': 4,
+    'NOTIFY_USERS_LIMIT': 5,
+    'NOTIFY_GROUPS_LIMIT': 3,
+}
 
 # Shared MongoDB client across users_chats_db and ia_filterdb
 mongo_client = motor.motor_asyncio.AsyncIOMotorClient(DATABASE_URI)
@@ -34,6 +56,7 @@ class Database:
         self.db = self._client[database_name]
         self.col = self.db.users
         self.grp = self.db.groups
+        self.bot_cfg = self.db.bot_settings
         self._last_seen = {}
 
     async def _ensure_collection_indexes(self, col, specs):
@@ -369,6 +392,80 @@ class Database:
             'corrupt_groups_deleted': g_res.deleted_count,
             'dup_groups_deleted': dup_g_deleted,
         }
+
+    async def get_bot_settings(self) -> dict:
+        """Fetch global bot settings (all keys stored in UPPERCASE)."""
+        doc = await self.bot_cfg.find_one({'_id': 'BOT_SETTINGS'})
+        merged = dict(DEFAULT_BOT_SETTINGS)
+        if doc:
+            for k, v in doc.items():
+                if k != '_id':
+                    merged[str(k).upper()] = v
+        return merged
+
+    async def update_bot_setting(self, key: str, value):
+        """Update a single global bot setting using UPPERCASE key."""
+        upper_key = str(key).upper()
+        await self.bot_cfg.update_one(
+            {'_id': 'BOT_SETTINGS'},
+            {'$set': {upper_key: value}},
+            upsert=True,
+        )
+
+    async def reset_bot_settings(self) -> dict:
+        """Reset all global bot settings back to env defaults."""
+        await self.bot_cfg.replace_one(
+            {'_id': 'BOT_SETTINGS'},
+            {'_id': 'BOT_SETTINGS', **DEFAULT_BOT_SETTINGS},
+            upsert=True,
+        )
+        return dict(DEFAULT_BOT_SETTINGS)
+
+    async def get_promo_texts(self) -> list:
+        """Return admin-configured custom promo texts."""
+        doc = await self.bot_cfg.find_one({'_id': 'PROMO_TEXTS'})
+        return list(doc.get('TEXTS', [])) if doc else []
+
+    async def add_promo_text(self, text: str) -> int:
+        """Append a custom promo text and return total count."""
+        await self.bot_cfg.update_one(
+            {'_id': 'PROMO_TEXTS'},
+            {'$push': {'TEXTS': text}},
+            upsert=True,
+        )
+        texts = await self.get_promo_texts()
+        return len(texts)
+
+    async def delete_promo_text(self, index: int) -> bool:
+        """Delete a custom promo text by 0-based index."""
+        texts = await self.get_promo_texts()
+        if index < 0 or index >= len(texts):
+            return False
+        texts.pop(index)
+        await self.bot_cfg.update_one(
+            {'_id': 'PROMO_TEXTS'},
+            {'$set': {'TEXTS': texts}},
+            upsert=True,
+        )
+        return True
+
+    async def get_random_active_targets(self, user_limit: int = 5, group_limit: int = 3):
+        """Sample random non-banned users and non-disabled groups without loading full collections."""
+        users = []
+        groups = []
+        if user_limit > 0:
+            users = await self.col.aggregate([
+                {'$match': {'ban_status.is_banned': {'$ne': True}, 'id': {'$type': 'number'}}},
+                {'$sample': {'size': int(user_limit)}},
+                {'$project': {'_id': 0, 'id': 1, 'name': 1}},
+            ]).to_list(length=int(user_limit))
+        if group_limit > 0:
+            groups = await self.grp.aggregate([
+                {'$match': {'chat_status.is_disabled': {'$ne': True}, 'id': {'$type': 'number'}}},
+                {'$sample': {'size': int(group_limit)}},
+                {'$project': {'_id': 0, 'id': 1, 'title': 1}},
+            ]).to_list(length=int(group_limit))
+        return [u['id'] for u in users], [g['id'] for g in groups]
 
 
 db = Database(mongo_client, DATABASE_NAME)

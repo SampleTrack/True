@@ -22,18 +22,19 @@ Use the admin controls below to view live stats, bot settings, database cleanup,
 
     ADMIN_CMDS_TXT = """<b>🛠 Admin Commands</b>
 
-• <code>/stats</code> — Live files, users, chats & MongoDB storage
-• <code>/dbclean</code> — Size breakdown & clean corrupt/dup/&lt;100MB/audio
-• <code>/broadcast</code> / <code>/pinbroadcast</code> — Broadcast to users
-• <code>/grp_broadcast</code> / <code>/pin_grp_broadcast</code> — Broadcast to groups
-• <code>/ban &lt;id&gt;</code> / <code>/unban &lt;id&gt;</code> — Ban or unban a user
-• <code>/disable &lt;id&gt;</code> / <code>/enable &lt;id&gt;</code> — Disable or enable a group
-• <code>/channel</code> — List indexed channels
-• <code>/delete</code> — Delete a replied file from DB
-• <code>/users</code> / <code>/chats</code> — Export saved users or chats
-• <code>/invite &lt;id&gt;</code> / <code>/leave &lt;id&gt;</code> — Manage group access
-• <code>/cleangroup</code> — Delete group messages (1 → Latest)
-• <code>/logs</code> — Download bot log file"""
+• <code>/settings</code> — Live CAPS settings &amp; maintenance
+• <code>/stats</code> — Files, users, chats &amp; MongoDB storage
+• <code>/dbclean</code> — Size report &amp; DB cleanup
+• <code>/cleanpm</code> — Purge bot PM (up to 48h)
+• <code>/cleangroup</code> — Purge group (1 → Latest)
+• <code>/addpromo</code> / <code>/listpromo</code> / <code>/delpromo</code> — Promos
+• <code>/broadcast</code> / <code>/pinbroadcast</code> — User broadcast
+• <code>/grp_broadcast</code> / <code>/pin_grp_broadcast</code> — Group broadcast
+• <code>/ban</code> / <code>/unban</code> — Ban or unban user
+• <code>/disable</code> / <code>/enable</code> — Disable or enable group
+• <code>/channel</code> — Indexed channels | <code>/delete</code> — Delete file
+• <code>/users</code> / <code>/chats</code> — Export lists
+• <code>/invite</code> / <code>/leave</code> — Group access | <code>/logs</code> — Log file"""
 
     FORCE_SUB_TEXT = (
         "⚠️ **Membership Required**\n\n"

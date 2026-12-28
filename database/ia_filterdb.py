@@ -10,7 +10,7 @@ from umongo import Document, Instance, fields
 
 from database.users_chats_db import mongo_client
 from info import COLLECTION_NAME, DATABASE_NAME, USE_CAPTION_FILTER
-from utils import TTLCache
+from utils import TTLCache, get_bot_setting
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -146,7 +146,8 @@ async def save_file(media):
 async def get_search_results(query, file_type=None, max_results=10, offset=0, filter=False):
     """For given query return (results, next_offset, total_results)"""
     query = (query or "").strip()
-    cache_key = (query.lower(), file_type, max_results, offset, USE_CAPTION_FILTER)
+    use_caption = bool(get_bot_setting('USE_CAPTION_FILTER', USE_CAPTION_FILTER))
+    cache_key = (query.lower(), file_type, max_results, offset, use_caption)
     cached = SEARCH_CACHE.get(cache_key)
     if cached is not None:
         return cached
@@ -163,7 +164,7 @@ async def get_search_results(query, file_type=None, max_results=10, offset=0, fi
         files = await cursor.to_list(length=max_results)
         return files, next_offset, total_results
 
-    if query and not USE_CAPTION_FILTER:
+    if query and not use_caption:
         text_filter = {'$text': {'$search': query}}
         if file_type:
             text_filter['file_type'] = file_type
@@ -187,7 +188,7 @@ async def get_search_results(query, file_type=None, max_results=10, offset=0, fi
     except re.error:
         return [], '', 0
 
-    if USE_CAPTION_FILTER:
+    if use_caption:
         search_filter = {'$or': [{'file_name': regex}, {'caption': regex}]}
     else:
         search_filter = {'file_name': regex}

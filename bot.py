@@ -20,18 +20,15 @@ from info import (
     API_ID,
     BOT_TOKEN,
     CHANNELS,
-    IS_VERIFY,
     LOG_CHANNEL,
     LOG_STR,
-    PM_FILTER_ON,
     PORT,
-    PROTECT_CONTENT,
     SESSION,
-    USE_CAPTION_FILTER,
 )
 from plugins import web_server
+from plugins.automation import start_automation_tasks, stop_automation_tasks
 from pyrogram.raw.all import layer
-from utils import close_http_session, temp
+from utils import close_http_session, get_bot_setting, refresh_bot_settings, temp
 
 
 class Bot(Client):
@@ -55,6 +52,7 @@ class Bot(Client):
         await super().start()
         await Media.ensure_indexes()
         await db.ensure_indexes()
+        await refresh_bot_settings()
         me = await self.get_me()
         temp.ME = me.id
         temp.U_NAME = me.username
@@ -82,10 +80,10 @@ class Bot(Client):
                         files=files_cnt,
                         users=users_cnt,
                         chats=chats_cnt,
-                        verify="ON" if IS_VERIFY else "OFF",
-                        pm_filter="ON" if PM_FILTER_ON else "OFF",
-                        caption_filter="ON" if USE_CAPTION_FILTER else "OFF",
-                        protect="ON" if PROTECT_CONTENT else "OFF",
+                        verify="ON" if get_bot_setting('IS_VERIFY') else "OFF",
+                        pm_filter="ON" if get_bot_setting('PM_FILTER_ON') else "OFF",
+                        caption_filter="ON" if get_bot_setting('USE_CAPTION_FILTER') else "OFF",
+                        protect="ON" if get_bot_setting('PROTECT_CONTENT') else "OFF",
                         channels=len(CHANNELS),
                     ),
                     parse_mode=enums.ParseMode.HTML,
@@ -97,6 +95,7 @@ class Bot(Client):
         bind_address = "0.0.0.0"
         await web.TCPSite(app, bind_address, PORT).start()
         self._report_task = asyncio.create_task(self.send_report_message())
+        start_automation_tasks(self)
 
     async def send_report_message(self):
         while True:
@@ -155,6 +154,7 @@ class Bot(Client):
     async def stop(self, *args):
         if self._report_task:
             self._report_task.cancel()
+        stop_automation_tasks()
         await close_http_session()
         await super().stop()
         logging.info("Bot stopped. Bye.")

@@ -120,16 +120,32 @@ async def deliver_file(client, query, file_id, ident, settings):
                     [InlineKeyboardButton('Hindi', 'hin'), InlineKeyboardButton('Marathi', 'mar'), InlineKeyboardButton('Telugu', 'tel')],
                 ]),
             )
-            info_msg = await query.message.reply_text(
-                script.FILE_MSG.format(query.from_user.mention, safe_title, size),
-                parse_mode=enums.ParseMode.HTML,
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton('📥 Download Link 📥', url=file_send.link)],
-                    [InlineKeyboardButton("⚠️ Can't Access ❓ Click Here ⚠️", url=FILE_FORWARD)],
-                ]),
-            )
-            await query.answer('File routed to File Channel successfully!')
-            asyncio.create_task(safe_delete(info_msg, DELETE_DELAY))
+            try:
+                info_msg = await query.message.reply_text(
+                    script.FILE_MSG.format(query.from_user.mention, safe_title, size),
+                    parse_mode=enums.ParseMode.HTML,
+                    reply_markup=InlineKeyboardMarkup([
+                        [InlineKeyboardButton('📥 Download Link 📥', url=file_send.link)],
+                        [InlineKeyboardButton("⚠️ Can't Access ❓ Click Here ⚠️", url=FILE_FORWARD)],
+                    ]),
+                )
+                await query.answer('File routed to File Channel successfully!')
+                asyncio.create_task(safe_delete(info_msg, DELETE_DELAY))
+            except SlowmodeWait as e:
+                if e.value <= 5:
+                    await asyncio.sleep(e.value)
+                    info_msg = await query.message.reply_text(
+                        script.FILE_MSG.format(query.from_user.mention, safe_title, size),
+                        parse_mode=enums.ParseMode.HTML,
+                        reply_markup=InlineKeyboardMarkup([
+                            [InlineKeyboardButton('📥 Download Link 📥', url=file_send.link)],
+                            [InlineKeyboardButton("⚠️ Can't Access ❓ Click Here ⚠️", url=FILE_FORWARD)],
+                        ]),
+                    )
+                    await query.answer('File routed to File Channel successfully!')
+                    asyncio.create_task(safe_delete(info_msg, DELETE_DELAY))
+                else:
+                    await query.answer(url=file_send.link)
             asyncio.create_task(safe_delete(file_send, DELETE_DELAY))
         else:
             await client.send_cached_media(
@@ -154,7 +170,7 @@ async def give_filter(client, message):
     user_id = message.from_user.id
     chat_id = message.chat.id
 
-    await db.track_user_activity(user_id, message.from_user.first_name or "User")
+    asyncio.create_task(db.track_user_activity(user_id, message.from_user.first_name or "User"))
 
     if not message.text:
         return
@@ -362,20 +378,26 @@ async def cb_handler(client: Client, query: CallbackQuery):
             "help": [[InlineKeyboardButton('🏠 Home', callback_data='start'), InlineKeyboardButton('🔐 Close', callback_data='close_data')]],
             "about": [[InlineKeyboardButton('🏠 Home', callback_data='start'), InlineKeyboardButton('🔐 Close', callback_data='close_data')]],
         }
-        await query.message.edit_text(
-            text=text_map[query.data],
-            reply_markup=InlineKeyboardMarkup(buttons_map[query.data]),
-            parse_mode=enums.ParseMode.HTML,
-        )
+        try:
+            await query.message.edit_text(
+                text=text_map[query.data],
+                reply_markup=InlineKeyboardMarkup(buttons_map[query.data]),
+                parse_mode=enums.ParseMode.HTML,
+            )
+        except MessageNotModified:
+            pass
         await query.answer()
 
 
 async def advantage_spell_chok(msg):
     movielist = await get_spell_suggestions(msg.text)
     if not movielist:
-        err = await msg.reply("No records matching spelling alternatives found.")
-        asyncio.create_task(safe_delete(msg, DELETE_DELAY))
-        asyncio.create_task(safe_delete(err, 8))
+        try:
+            err = await msg.reply("No records matching spelling alternatives found.")
+            asyncio.create_task(safe_delete(msg, DELETE_DELAY))
+            asyncio.create_task(safe_delete(err, 8))
+        except SlowmodeWait:
+            pass
         return
 
     SPELL_CHECK[msg.id] = movielist
@@ -384,9 +406,12 @@ async def advantage_spell_chok(msg):
     btn = [[InlineKeyboardButton(text=movie, callback_data=f"spolling#{user}#{idx}")] for idx, movie in enumerate(movielist)]
     btn.append([InlineKeyboardButton(text="Close", callback_data=f'spolling#{user}#close_spellcheck')])
 
-    spell_msg = await msg.reply(
-        "I couldn't locate exact matches.\nDid you intend one of the following?",
-        reply_markup=InlineKeyboardMarkup(btn),
-    )
-    asyncio.create_task(safe_delete(msg, DELETE_DELAY))
-    asyncio.create_task(safe_delete(spell_msg, DELETE_DELAY))
+    try:
+        spell_msg = await msg.reply(
+            "I couldn't locate exact matches.\nDid you intend one of the following?",
+            reply_markup=InlineKeyboardMarkup(btn),
+        )
+        asyncio.create_task(safe_delete(msg, DELETE_DELAY))
+        asyncio.create_task(safe_delete(spell_msg, DELETE_DELAY))
+    except SlowmodeWait:
+        pass

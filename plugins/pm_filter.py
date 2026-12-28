@@ -66,7 +66,7 @@ async def pm_filter_handler(client, message):
     if user_id not in ADMINS and user_id not in AUTH_USERS:
         return
 
-    await db.track_user_activity(user_id, message.from_user.first_name or "User")
+    asyncio.create_task(db.track_user_activity(user_id, message.from_user.first_name or "User"))
 
     text = message.text.strip()
     text_lower = text.lower()

@@ -67,8 +67,14 @@ class TTLCache:
             return default
         return value
 
+    def clear(self):
+        self._store.clear()
+
 
 TOKENS = TTLCache(maxsize=5000, ttl=12 * 3600)
+SUB_CACHE = TTLCache(maxsize=5000, ttl=60)
+SPELL_CACHE = TTLCache(maxsize=1000, ttl=3600)
+_gagala_blocked_until = 0.0
 
 LANGUAGE_ALERTS = {
     "hin": "कॉपीराइट के कारण फ़ाइल 10 मिनट में डिलीट हो जाएगी, इसे Saved Messages में सुरक्षित करें!",
@@ -167,17 +173,29 @@ async def is_subscribed(bot, query):
         return True
     if not getattr(query, "from_user", None):
         return False
+    uid = query.from_user.id
+    cached = SUB_CACHE.get(uid)
+    if cached is not None:
+        return cached
     try:
-        user = await bot.get_chat_member(AUTH_CHANNEL, query.from_user.id)
+        user = await bot.get_chat_member(AUTH_CHANNEL, uid)
     except UserNotParticipant:
+        SUB_CACHE[uid] = False
         return False
     except Exception as e:
         logger.warning(f"Error checking subscription: {e}")
         return False
-    return user.status != enums.ChatMemberStatus.BANNED
+    result = user.status != enums.ChatMemberStatus.BANNED
+    if result:
+        SUB_CACHE[uid] = True
+    return result
 
 
 async def search_gagala(text):
+    global _gagala_blocked_until
+    now = _time.monotonic()
+    if now < _gagala_blocked_until:
+        return []
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
                       '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -185,7 +203,12 @@ async def search_gagala(text):
     url = 'https://www.google.com/search'
     try:
         session = await get_http_session()
-        async with session.get(url, params={'q': text}, headers=headers, raise_for_status=True) as response:
+        async with session.get(url, params={'q': text}, headers=headers) as response:
+            if response.status == 429:
+                _gagala_blocked_until = _time.monotonic() + 900  # 15-min cooldown
+                logger.warning("Google search returned 429; pausing spell-check requests for 15 minutes.")
+                return []
+            response.raise_for_status()
             html = await response.text()
             soup = BeautifulSoup(html, 'html.parser')
             return [title.get_text() for title in soup.find_all('h3')]
@@ -195,16 +218,22 @@ async def search_gagala(text):
 
 
 async def get_spell_suggestions(raw_text: str):
-    """Shared spell-check lookup used by both group and PM filters."""
+    """Shared spell-check lookup with RAM cache and single-query lookup."""
     query = _SPELL_CLEAN_RE.sub("", raw_text).strip()
-    if not query:
+    if not query or len(query) < 2:
         return []
-    g_s = await search_gagala(f"{query} movie") + await search_gagala(raw_text)
+    cache_key = query.lower()
+    cached = SPELL_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    g_s = await search_gagala(f"{query} movie")
     if not g_s:
         return []
     gs = [item for item in g_s if _SPELL_SITE_RE.match(item)]
     parsed = [_SPELL_STRIP_RE.sub('', item).strip() for item in gs]
-    return list(dict.fromkeys(m for m in parsed if m))[:3]
+    suggestions = list(dict.fromkeys(m for m in parsed if m))[:3]
+    SPELL_CACHE[cache_key] = suggestions
+    return suggestions
 
 
 async def get_settings(group_id):

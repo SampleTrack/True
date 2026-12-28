@@ -143,6 +143,7 @@ python bot.py
 | `/channel` | Show all indexed channels |
 | `/logs` | Get the bot log file |
 | `/delete` | Delete a file from the database (reply to file) |
+| `/dbclean` | Inspect size breakdown and clean corrupt/duplicate/<100MB/audio media & corrupt users/groups |
 
 ---
 
@@ -166,6 +167,7 @@ python bot.py
     ├── broadcast.py        # Broadcast to users and groups
     ├── channel.py          # Auto-save media from indexed channels
     ├── commands.py         # /start, file delivery, batch/DSTORE, verify, admin utils
+    ├── dbclean.py          # /dbclean size breakdown & database cleanup
     ├── gm_filter.py        # Group auto-filter, callbacks, spell-check
     ├── inline.py           # Inline query handler
     ├── p_ttishow.py        # Group join logging, admin group/user commands

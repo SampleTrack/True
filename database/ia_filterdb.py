@@ -1,19 +1,64 @@
+import base64
 import logging
 import re
-import base64
 from struct import pack
-from pyrogram.file_id import FileId
-from pymongo.errors import DuplicateKeyError
-from umongo import Instance, Document, fields
+
 from marshmallow.exceptions import ValidationError
-from info import DATABASE_NAME, COLLECTION_NAME, USE_CAPTION_FILTER
+from pymongo.errors import DuplicateKeyError
+from pyrogram.file_id import FileId
+from umongo import Document, Instance, fields
+
 from database.users_chats_db import mongo_client
+from info import COLLECTION_NAME, DATABASE_NAME, USE_CAPTION_FILTER
+from utils import TTLCache
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
 db = mongo_client[DATABASE_NAME]
 instance = Instance.from_db(db)
+
+SEARCH_CACHE = TTLCache(maxsize=500, ttl=180)
+FILE_CACHE = TTLCache(maxsize=1000, ttl=300)
+
+MB = 1024 * 1024
+GB = 1024 * 1024 * 1024
+
+SIZE_BOUNDARIES = [
+    0,
+    100 * MB,
+    250 * MB,
+    500 * MB,
+    750 * MB,
+    1 * GB,
+    2 * GB,
+]
+
+CORRUPT_MEDIA_FILTER = {
+    '$or': [
+        {'file_size': {'$lte': 0}},
+        {'file_size': {'$exists': False}},
+        {'file_size': None},
+        {'file_name': {'$exists': False}},
+        {'file_name': None},
+        {'file_name': ''},
+        {'file_type': {'$nin': ['document', 'video', 'audio']}},
+    ]
+}
+
+BAD_NAME_FILTER = {
+    '$or': [
+        {'file_name': {'$in': ['Unknown', 'None', '']}},
+        {'file_name': {'$regex': r'^.{0,2}$'}},
+        {'file_name': {'$not': {'$regex': r'[a-zA-Z]'}}},
+        {'file_name': {'$regex': r'^(video|document|doc|file|audio|voice|untitled|vid|img|aud|pxl|dji|mov|clip|record|screen[ _-]?recording)[ _\-0-9]*(\.[a-z0-9]{1,5})?$', '$options': 'i'}},
+    ]
+}
+
+
+def invalidate_media_cache():
+    SEARCH_CACHE.clear()
+    FILE_CACHE.clear()
 
 
 @instance.register
@@ -27,9 +72,7 @@ class Media(Document):
     caption = fields.StrField(allow_none=True)
 
     class Meta:
-        # '$file_name' -> full-text index (fast, uses inverted index)
-        # 'file_type'  -> normal index for the file_type filter
-        indexes = ('$file_name', 'file_type', )
+        indexes = ('$file_name', 'file_type', 'file_size')
         collection_name = COLLECTION_NAME
 
 
@@ -55,11 +98,10 @@ async def save_file(media):
         try:
             await file.commit()
         except DuplicateKeyError:
-            logger.warning(
-                f'{raw_name} is already saved in database'
-            )
+            logger.warning(f'{raw_name} is already saved in database')
             return False, 0
         else:
+            invalidate_media_cache()
             logger.info(f'{raw_name} is saved to database')
             return True, 1
 
@@ -67,6 +109,10 @@ async def save_file(media):
 async def get_search_results(query, file_type=None, max_results=10, offset=0, filter=False):
     """For given query return (results, next_offset, total_results)"""
     query = (query or "").strip()
+    cache_key = (query.lower(), file_type, max_results, offset, USE_CAPTION_FILTER)
+    cached = SEARCH_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
 
     async def _run(search_filter, natural_sort=True):
         total_results = await Media.count_documents(search_filter)
@@ -74,22 +120,21 @@ async def get_search_results(query, file_type=None, max_results=10, offset=0, fi
         if next_offset >= total_results:
             next_offset = ''
         cursor = Media.find(search_filter)
-        # MongoDB does not allow $natural sort together with a $text query.
         if natural_sort:
             cursor.sort('$natural', -1)
         cursor.skip(offset).limit(max_results)
         files = await cursor.to_list(length=max_results)
         return files, next_offset, total_results
 
-    # FAST PATH: use the $text index when caption search is not requested
-    # (text index only covers file_name to stay compatible with existing DBs).
     if query and not USE_CAPTION_FILTER:
         text_filter = {'$text': {'$search': query}}
         if file_type:
             text_filter['file_type'] = file_type
         files, next_offset, total_results = await _run(text_filter, natural_sort=False)
         if total_results > 0:
-            return files, next_offset, total_results
+            res = (files, next_offset, total_results)
+            SEARCH_CACHE[cache_key] = res
+            return res
 
     if not query:
         raw_pattern = '.'
@@ -113,12 +158,152 @@ async def get_search_results(query, file_type=None, max_results=10, offset=0, fi
     if file_type:
         search_filter['file_type'] = file_type
 
-    return await _run(search_filter)
+    res = await _run(search_filter)
+    SEARCH_CACHE[cache_key] = res
+    return res
 
 
 async def get_file_details(query):
+    cached = FILE_CACHE.get(query)
+    if cached is not None:
+        return cached
     cursor = Media.find({'file_id': query})
-    return await cursor.to_list(length=1)
+    res = await cursor.to_list(length=1)
+    if res:
+        FILE_CACHE[query] = res
+    return res
+
+
+async def get_media_audit_stats():
+    """Return size-bucket breakdown and cleanup category counts via MongoDB aggregation."""
+    col = Media.collection
+    pipeline = [
+        {
+            '$facet': {
+                'buckets': [
+                    {'$match': {'file_size': {'$gte': 0}}},
+                    {
+                        '$bucket': {
+                            'groupBy': '$file_size',
+                            'boundaries': SIZE_BOUNDARIES,
+                            'default': '2gb_plus',
+                            'output': {
+                                'count': {'$sum': 1},
+                                'size': {'$sum': '$file_size'},
+                            },
+                        }
+                    },
+                ],
+                'corrupt': [
+                    {'$match': CORRUPT_MEDIA_FILTER},
+                    {'$count': 'count'},
+                ],
+                'bad_name': [
+                    {'$match': BAD_NAME_FILTER},
+                    {'$count': 'count'},
+                ],
+                'audio': [
+                    {'$match': {'file_type': 'audio'}},
+                    {'$group': {'_id': None, 'count': {'$sum': 1}, 'size': {'$sum': {'$ifNull': ['$file_size', 0]}}}},
+                ],
+                'duplicates': [
+                    {'$group': {'_id': {'name': '$file_name', 'size': '$file_size'}, 'count': {'$sum': 1}}},
+                    {'$match': {'count': {'$gt': 1}}},
+                    {'$group': {'_id': None, 'extra': {'$sum': {'$subtract': ['$count', 1]}}}},
+                ],
+                'total': [
+                    {'$group': {'_id': None, 'count': {'$sum': 1}, 'size': {'$sum': {'$ifNull': ['$file_size', 0]}}}},
+                ],
+            }
+        }
+    ]
+    agg = await col.aggregate(pipeline).to_list(length=1)
+    data = agg[0] if agg else {}
+
+    bucket_map = {item['_id']: item for item in data.get('buckets', [])}
+    total_info = (data.get('total') or [{}])[0]
+    audio_info = (data.get('audio') or [{}])[0]
+    dup_info = (data.get('duplicates') or [{}])[0]
+
+    return {
+        'total_count': total_info.get('count', 0),
+        'total_size': total_info.get('size', 0),
+        'buckets': {
+            'lt_100mb': bucket_map.get(0, {'count': 0, 'size': 0}),
+            '100_250mb': bucket_map.get(100 * MB, {'count': 0, 'size': 0}),
+            '250_500mb': bucket_map.get(250 * MB, {'count': 0, 'size': 0}),
+            '500_750mb': bucket_map.get(500 * MB, {'count': 0, 'size': 0}),
+            '750_1gb': bucket_map.get(750 * MB, {'count': 0, 'size': 0}),
+            '1_2gb': bucket_map.get(1 * GB, {'count': 0, 'size': 0}),
+            '2gb_plus': bucket_map.get('2gb_plus', {'count': 0, 'size': 0}),
+        },
+        'corrupt_count': (data.get('corrupt') or [{}])[0].get('count', 0),
+        'bad_name_count': (data.get('bad_name') or [{}])[0].get('count', 0),
+        'audio_count': audio_info.get('count', 0),
+        'audio_size': audio_info.get('size', 0),
+        'duplicate_count': dup_info.get('extra', 0),
+    }
+
+
+async def get_media_sample(category: str, limit: int = 200):
+    """Fetch sample filenames for admin preview before deleting."""
+    col = Media.collection
+    if category == 'corrupt':
+        docs = await col.find(CORRUPT_MEDIA_FILTER, {'file_name': 1, 'file_size': 1, 'file_type': 1}).limit(limit).to_list(length=limit)
+    elif category == 'bad_name':
+        docs = await col.find(BAD_NAME_FILTER, {'file_name': 1, 'file_size': 1, 'file_type': 1}).limit(limit).to_list(length=limit)
+    elif category == 'lt_100mb':
+        docs = await col.find({'file_size': {'$lt': 100 * MB}}, {'file_name': 1, 'file_size': 1, 'file_type': 1}).limit(limit).to_list(length=limit)
+    elif category == 'audio':
+        docs = await col.find({'file_type': 'audio'}, {'file_name': 1, 'file_size': 1, 'file_type': 1}).limit(limit).to_list(length=limit)
+    elif category == 'duplicates':
+        pipeline = [
+            {'$group': {'_id': {'name': '$file_name', 'size': '$file_size'}, 'count': {'$sum': 1}}},
+            {'$match': {'count': {'$gt': 1}}},
+            {'$limit': limit},
+        ]
+        groups = await col.aggregate(pipeline).to_list(length=limit)
+        docs = [{'file_name': g['_id'].get('name'), 'file_size': g['_id'].get('size', 0), 'file_type': f"x{g['count']}"} for g in groups]
+    else:
+        docs = []
+    return docs
+
+
+async def delete_media_category(category: str) -> int:
+    """Delete media matching a cleanup category and clear caches."""
+    col = Media.collection
+    deleted = 0
+    if category == 'corrupt':
+        res = await col.delete_many(CORRUPT_MEDIA_FILTER)
+        deleted = res.deleted_count
+    elif category == 'bad_name':
+        res = await col.delete_many(BAD_NAME_FILTER)
+        deleted = res.deleted_count
+    elif category == 'lt_100mb':
+        res = await col.delete_many({'file_size': {'$lt': 100 * MB}})
+        deleted = res.deleted_count
+    elif category == 'audio':
+        res = await col.delete_many({'file_type': 'audio'})
+        deleted = res.deleted_count
+    elif category == 'duplicates':
+        pipeline = [
+            {'$group': {'_id': {'name': '$file_name', 'size': '$file_size'}, 'ids': {'$push': '$_id'}, 'count': {'$sum': 1}}},
+            {'$match': {'count': {'$gt': 1}}},
+        ]
+        dup_ids = []
+        async for doc in col.aggregate(pipeline):
+            dup_ids.extend(doc['ids'][1:])
+            if len(dup_ids) >= 1000:
+                res = await col.delete_many({'_id': {'$in': dup_ids}})
+                deleted += res.deleted_count
+                dup_ids.clear()
+        if dup_ids:
+            res = await col.delete_many({'_id': {'$in': dup_ids}})
+            deleted += res.deleted_count
+
+    if deleted > 0:
+        invalidate_media_cache()
+    return deleted
 
 
 def encode_file_id(s: bytes) -> str:

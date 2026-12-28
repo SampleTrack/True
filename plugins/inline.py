@@ -1,8 +1,15 @@
 import logging
 
 from pyrogram import Client, emoji
-from pyrogram.errors.exceptions.bad_request_400 import QueryIdInvalid
-from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, InlineQuery, InlineQueryResultCachedDocument
+from pyrogram.errors.exceptions.bad_request_400 import DocumentInvalid, QueryIdInvalid
+from pyrogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InlineQuery,
+    InlineQueryResultCachedAudio,
+    InlineQueryResultCachedDocument,
+    InlineQueryResultCachedVideo,
+)
 
 from database.ia_filterdb import get_search_results
 from info import AUTH_CHANNEL, AUTH_USERS, CACHE_TIME, CUSTOM_FILE_CAPTION
@@ -72,15 +79,36 @@ async def answer(bot, query):
                 logger.exception(e)
         if f_caption is None:
             f_caption = f"{file.file_name}"
-        results.append(
-            InlineQueryResultCachedDocument(
-                title=file.file_name,
-                document_file_id=file.file_id,
-                caption=f_caption,
-                description=f'Size: {size}\nType: {file.file_type}',
-                reply_markup=reply_markup,
+
+        desc = f'Size: {size}\nType: {file.file_type}'
+        if file.file_type == "video":
+            results.append(
+                InlineQueryResultCachedVideo(
+                    video_file_id=file.file_id,
+                    title=title,
+                    caption=f_caption,
+                    description=desc,
+                    reply_markup=reply_markup,
+                )
             )
-        )
+        elif file.file_type == "audio":
+            results.append(
+                InlineQueryResultCachedAudio(
+                    audio_file_id=file.file_id,
+                    caption=f_caption,
+                    reply_markup=reply_markup,
+                )
+            )
+        else:
+            results.append(
+                InlineQueryResultCachedDocument(
+                    title=title,
+                    document_file_id=file.file_id,
+                    caption=f_caption,
+                    description=desc,
+                    reply_markup=reply_markup,
+                )
+            )
 
     if results:
         switch_pm_text = f"{emoji.FILE_FOLDER} Results - {total}"
@@ -97,6 +125,8 @@ async def answer(bot, query):
             )
         except QueryIdInvalid:
             pass
+        except DocumentInvalid as e:
+            logger.warning(f"DocumentInvalid for inline query '{string}': {e}")
         except Exception as e:
             logger.exception(str(e))
     else:

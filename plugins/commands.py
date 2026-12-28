@@ -11,7 +11,7 @@ from pyrogram.errors import ChatAdminRequired, FloodWait, PeerIdInvalid, UserIsB
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from Script import script
-from database.ia_filterdb import Media, get_file_details, unpack_new_file_id
+from database.ia_filterdb import Media, get_file_details, invalidate_media_cache, unpack_new_file_id
 from database.users_chats_db import db
 from info import (
     ADMINS,
@@ -451,6 +451,7 @@ async def delete(bot, message):
 
     result = await Media.collection.delete_one({'_id': file_id})
     if result.deleted_count:
+        invalidate_media_cache()
         await msg.edit('File is successfully deleted from database')
         return
 
@@ -461,6 +462,7 @@ async def delete(bot, message):
         'mime_type': media.mime_type,
     })
     if result.deleted_count:
+        invalidate_media_cache()
         await msg.edit('File is successfully deleted from database')
         return
 
@@ -470,6 +472,7 @@ async def delete(bot, message):
         'mime_type': media.mime_type,
     })
     if result.deleted_count:
+        invalidate_media_cache()
         await msg.edit('File is successfully deleted from database')
     else:
         await msg.edit('File not found in database')

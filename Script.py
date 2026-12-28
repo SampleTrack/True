@@ -5,28 +5,29 @@ class script(object):
     ADMIN_START_TXT = """<b>👋 Welcome Admin, {}!</b>
 
 🤖 <b>Bot:</b> <a href="https://t.me/{}">{}</a>
-⚡ <b>Build:</b> <code>v5.0</code>
+⚡ <b>Build:</b> <code>v6.0</code>
 
 Use the admin controls below to view live stats, bot settings, database cleanup, and commands."""
 
     HELP_TXT = """<b>𝙷𝙴𝚈 {}, 𝙷𝙴𝚁𝙴 𝙸𝚂 𝙷𝙾𝚆 𝚃𝙾 𝚄𝚂𝙴 𝙼𝙴:</b>
 
 • <b>Group Search:</b> Simply type any movie or series name in a group where I am added.
-• <b>Inline Search:</b> Type <code>@{} movie_name</code> in any chat.
+• <b>Inline Search:</b> Type <code>@{} movie_name</code> in any chat (use <code>| video</code> or <code>| document</code> to filter).
 • <b>/start</b> — Start the bot or open a file link.
-• <b>/verification</b> — Check your 12-hour verification status."""
+• <b>/verification</b> — Check your 12-hour verification status.
+• <b>/ping</b> — Check bot latency and status."""
 
     ABOUT_TXT = """✯ <b>Bot Name:</b> {}
-✯ <b>Version:</b> <code>v5.0</code>
-✯ <b>Purpose:</b> Fast movie & media search bot for groups, PM, and inline queries."""
+✯ <b>Version:</b> <code>v6.0</code>
+✯ <b>Purpose:</b> Fast movie &amp; media search bot for groups, PM, and inline queries."""
 
-    ADMIN_CMDS_TXT = """<b>🛠 Admin Commands</b>
+    ADMIN_CMDS_TXT = """<b>🛠 Admin Commands (v6.0)</b>
 
-• <code>/settings</code> — Live CAPS settings &amp; maintenance
+• <code>/settings</code> — Live CAPS settings, intervals &amp; maintenance
 • <code>/stats</code> — Files, users, chats &amp; MongoDB storage
-• <code>/dbclean</code> — Size report &amp; DB cleanup
+• <code>/dbclean</code> — Size report, junk clean &amp; DB cleanup
 • <code>/cleanpm</code> — Purge bot PM (up to 48h)
-• <code>/cleangroup</code> — Purge group (1 → Latest)
+• <code>/cleangroup</code> — Purge group (in-group or <code>/cleangroup &lt;id&gt;</code>)
 • <code>/addpromo</code> / <code>/listpromo</code> / <code>/delpromo</code> — Promos
 • <code>/broadcast</code> / <code>/pinbroadcast</code> — User broadcast
 • <code>/grp_broadcast</code> / <code>/pin_grp_broadcast</code> — Group broadcast
@@ -138,7 +139,7 @@ Your verification is complete. You now have unlimited access for the next <b>12 
 🤖 <b>Bot:</b> {bot_name} (@{username})
 📅 <b>Date:</b> <code>{date}</code>
 ⏰ <b>Time:</b> <code>{time}</code> (<code>Asia/Kolkata</code>)
-⚡ <b>Build:</b> <code>v5.0</code>
+⚡ <b>Build:</b> <code>v6.0</code>
 
 📊 <b>Live Counts:</b>
 • Files: <code>{files:,}</code>

@@ -21,6 +21,6 @@ async def media(bot, message):
     media.caption = message.caption
     saved, _ = await save_file(media)
     if saved:
-        file_id, _ = unpack_new_file_id(media.file_id)
+        file_id = unpack_new_file_id(media.file_id)
         file_name = media.file_name or (media.caption[:100] if media.caption else "New File")
         queue_new_file_notify(file_name, getattr(media, "file_size", 0), file_id)

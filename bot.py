@@ -6,11 +6,12 @@ logging.getLogger().setLevel(logging.INFO)
 logging.getLogger("pyrogram").setLevel(logging.ERROR)
 
 import asyncio
+import time as _time
 from datetime import timedelta
 from typing import AsyncGenerator, Optional, Union
 
 from aiohttp import web
-from pyrogram import Client, __version__, enums, types
+from pyrogram import Client, __version__, enums
 
 from Script import script
 from database.ia_filterdb import Media
@@ -46,6 +47,7 @@ class Bot(Client):
         self._report_task: Optional[asyncio.Task] = None
 
     async def start(self):
+        temp.STARTED_AT = _time.monotonic()
         b_users, b_chats = await db.get_banned()
         temp.BANNED_USERS = b_users
         temp.BANNED_CHATS = b_chats

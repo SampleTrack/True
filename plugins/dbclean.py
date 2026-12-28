@@ -11,7 +11,7 @@ from database.ia_filterdb import (
 )
 from database.users_chats_db import db
 from info import ADMINS
-from utils import get_size
+from utils import STATS_CACHE, get_size
 
 CATEGORY_LABELS = {
     'corrupt': 'Corrupt Media',
@@ -20,6 +20,7 @@ CATEGORY_LABELS = {
     'lt_100mb': 'Below 100 MB',
     'audio': 'Audio Files',
     'ug_corrupt': 'Corrupt & Duplicate Users/Groups',
+    'all_junk': 'All Junk (Corrupt + Bad Names + Duplicates + Corrupt Users/Groups)',
 }
 
 
@@ -31,6 +32,8 @@ async def _build_report():
     m = await get_media_audit_stats()
     ug = await db.get_user_group_audit_stats()
     b = m['buckets']
+    ug_total = ug['corrupt_users'] + ug['dup_users'] + ug['corrupt_groups'] + ug['dup_groups']
+    all_junk_total = m['corrupt_count'] + m['bad_name_count'] + m['duplicate_count'] + ug_total
 
     text = (
         "<b>🧹 Database Clean & Size Report</b>\n\n"
@@ -54,6 +57,7 @@ async def _build_report():
     )
 
     buttons = [
+        [InlineKeyboardButton(f"🧹 Clean All Junk ({all_junk_total:,})", callback_data="dbclean#ask#all_junk")],
         [
             InlineKeyboardButton(f"🗑 Corrupt ({m['corrupt_count']})", callback_data="dbclean#ask#corrupt"),
             InlineKeyboardButton(f"🗑 Bad Names ({m['bad_name_count']})", callback_data="dbclean#ask#bad_name"),
@@ -64,10 +68,7 @@ async def _build_report():
         ],
         [
             InlineKeyboardButton(f"🗑 Audio ({m['audio_count']})", callback_data="dbclean#ask#audio"),
-            InlineKeyboardButton(
-                f"🗑 Users/Groups ({ug['corrupt_users'] + ug['dup_users'] + ug['corrupt_groups'] + ug['dup_groups']})",
-                callback_data="dbclean#ask#ug_corrupt",
-            ),
+            InlineKeyboardButton(f"🗑 Users/Groups ({ug_total})", callback_data="dbclean#ask#ug_corrupt"),
         ],
         [
             InlineKeyboardButton("📄 Preview Bad Names", callback_data="dbclean#preview#bad_name"),
@@ -142,10 +143,25 @@ async def dbclean_callback(client, query):
     if action == "confirm":
         await query.answer("Cleaning database...")
         await query.message.edit_text("🧹 Cleaning in progress, please wait...")
-        if target == "ug_corrupt":
-            res = await db.clean_corrupt_users_groups()
+        if target == "all_junk":
+            c_del = await delete_media_category("corrupt")
+            b_del = await delete_media_category("bad_name")
+            d_del = await delete_media_category("duplicates")
+            ug_res = await db.clean_corrupt_users_groups()
+            STATS_CACHE.clear()
+            ug_del = sum(ug_res.values())
             summary = (
-                f"✅ <b>Cleaned Users & Groups</b>\n"
+                f"✅ <b>Cleaned All Junk</b>\n"
+                f"• Corrupt Media: <code>{c_del:,}</code>\n"
+                f"• Bad Names: <code>{b_del:,}</code>\n"
+                f"• Duplicate Media: <code>{d_del:,}</code>\n"
+                f"• Corrupt/Dup Users &amp; Groups: <code>{ug_del:,}</code>\n\n"
+            )
+        elif target == "ug_corrupt":
+            res = await db.clean_corrupt_users_groups()
+            STATS_CACHE.clear()
+            summary = (
+                f"✅ <b>Cleaned Users &amp; Groups</b>\n"
                 f"• Corrupt Users: <code>{res['corrupt_users_deleted']}</code>\n"
                 f"• Duplicate Users: <code>{res['dup_users_deleted']}</code>\n"
                 f"• Corrupt Groups: <code>{res['corrupt_groups_deleted']}</code>\n"

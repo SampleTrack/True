@@ -2,6 +2,7 @@ import asyncio
 import html
 import logging
 import random
+import time
 from typing import Optional
 
 from pyrogram import Client, enums, filters
@@ -28,7 +29,6 @@ _PENDING_FILES = []
 _NOTIFY_EVENT: Optional[asyncio.Event] = None
 _PROMO_TASK: Optional[asyncio.Task] = None
 _NOTIFY_TASK: Optional[asyncio.Task] = None
-_LAST_PROMO_TS = 0.0
 
 _MORNING_MSGS = [
     "☀️ Good Morning everyone! Which movie is on your watchlist today? Just type the name here!",
@@ -93,11 +93,21 @@ async def _send_copy_to_admin_log(client: Client, text: str, reply_markup=None):
 async def send_promo_cycle(client: Client) -> int:
     """Send one human-like promo/greeting message to a random sample of active groups."""
     text = await _pick_promo_message()
+    markup = (
+        InlineKeyboardMarkup([[InlineKeyboardButton("🔍 Search Movies", switch_inline_query_current_chat=" ")]])
+        if get_bot_setting('INLINE_PUBLIC', True)
+        else None
+    )
     _, group_ids = await db.get_random_active_targets(user_limit=0, group_limit=5)
     sent = 0
     for gid in group_ids:
         try:
-            await client.send_message(chat_id=gid, text=text, parse_mode=enums.ParseMode.HTML)
+            await client.send_message(
+                chat_id=gid,
+                text=text,
+                parse_mode=enums.ParseMode.HTML,
+                reply_markup=markup,
+            )
             sent += 1
         except FloodWait as e:
             await asyncio.sleep(e.value)
@@ -105,7 +115,8 @@ async def send_promo_cycle(client: Client) -> int:
             continue
         await asyncio.sleep(0.5)
 
-    await _send_copy_to_admin_log(client, f"📢 <b>Auto-Promo Sent ({sent} groups):</b>\n\n{text}")
+    await db.set_last_promo_at(time.time())
+    await _send_copy_to_admin_log(client, f"📢 <b>Auto-Promo Sent ({sent} groups):</b>\n\n{text}", reply_markup=markup)
     return sent
 
 
@@ -124,7 +135,6 @@ async def _notify_worker(client: Client):
     while True:
         try:
             await _NOTIFY_EVENT.wait()
-            # Debounce rapid channel indexing bursts (wait 20s to batch)
             await asyncio.sleep(20)
             _NOTIFY_EVENT.clear()
 
@@ -157,7 +167,6 @@ async def _notify_worker(client: Client):
             g_limit = int(get_bot_setting('NOTIFY_GROUPS_LIMIT', 3) or 3)
             user_ids, group_ids = await db.get_random_active_targets(user_limit=u_limit, group_limit=g_limit)
 
-            # Always send the exact same message to itself / admin log so admin can read it
             await _send_copy_to_admin_log(client, msg_text, reply_markup=markup)
 
             for chat_id in user_ids + group_ids:
@@ -184,17 +193,17 @@ async def _notify_worker(client: Client):
 
 
 async def _promo_worker(client: Client):
-    global _LAST_PROMO_TS
+    last_promo_at = await db.get_last_promo_at()
     while True:
         try:
-            await asyncio.sleep(1800)  # Check every 30 minutes
+            await asyncio.sleep(1800)
             if not get_bot_setting('AUTO_PROMO', False) or get_bot_setting('MAINTENANCE_MODE', False):
                 continue
             interval_sec = max(1, int(get_bot_setting('PROMO_INTERVAL_HOURS', 4) or 4)) * 3600
-            now_ts = asyncio.get_running_loop().time()
-            if (now_ts - _LAST_PROMO_TS) >= interval_sec:
-                _LAST_PROMO_TS = now_ts
+            now_ts = time.time()
+            if (now_ts - last_promo_at) >= interval_sec:
                 await send_promo_cycle(client)
+                last_promo_at = now_ts
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -217,9 +226,11 @@ def stop_automation_tasks():
 
 # --- ADMIN BOT SETTINGS PANEL ---
 
-@Client.on_message(filters.command('settings') & filters.private & filters.user(ADMINS))
+@Client.on_message(filters.command('settings') & filters.user(ADMINS))
 async def bot_settings_command(client, message):
     await refresh_bot_settings()
+    if message.chat.type != enums.ChatType.PRIVATE:
+        return await message.reply_text("⚙️ Please use <code>/settings</code> in PM so only admins see controls.", parse_mode=enums.ParseMode.HTML)
     await message.reply_text(
         build_admin_settings_text(),
         parse_mode=enums.ParseMode.HTML,
@@ -245,11 +256,23 @@ async def bot_settings_callback(client, query):
         nxt = choices[(choices.index(cur) + 1) % len(choices)] if cur in choices else 10
         await set_bot_setting('DELETE_DELAY_MIN', nxt)
         await query.answer(f"DELETE_DELAY_MIN = {nxt}m")
+    elif action == "cycle" and key == "PROMO_INTERVAL_HOURS":
+        choices = [2, 4, 6, 12, 24]
+        cur = get_bot_setting('PROMO_INTERVAL_HOURS', 4)
+        nxt = choices[(choices.index(cur) + 1) % len(choices)] if cur in choices else 4
+        await set_bot_setting('PROMO_INTERVAL_HOURS', nxt)
+        await query.answer(f"PROMO_INTERVAL_HOURS = {nxt}h")
+    elif action == "cycle" and key == "NOTIFY_LIMITS":
+        presets = [(3, 2), (5, 3), (10, 5), (15, 8)]
+        cur = (int(get_bot_setting('NOTIFY_USERS_LIMIT', 5) or 5), int(get_bot_setting('NOTIFY_GROUPS_LIMIT', 3) or 3))
+        nxt_u, nxt_g = presets[(presets.index(cur) + 1) % len(presets)] if cur in presets else (5, 3)
+        await set_bot_setting('NOTIFY_USERS_LIMIT', nxt_u)
+        await set_bot_setting('NOTIFY_GROUPS_LIMIT', nxt_g)
+        await query.answer(f"Notify limits: {nxt_u} users, {nxt_g} groups")
     elif action == "reset":
         temp.BOT_SETTINGS = await db.reset_bot_settings()
         await query.answer("Settings reset to defaults!")
     elif action == "promo_now":
-        await query.answer("Sending promo...")
         sent = await send_promo_cycle(client)
         return await query.answer(f"Promo sent to {sent} random group(s)!", show_alert=True)
 
@@ -329,9 +352,25 @@ async def _run_pm_purge(client: Client, chat_id: int, start_id: int, end_id: int
                 await asyncio.sleep(e.value)
                 continue
             except Exception as e:
-                note = "Telegram restricts bots from deleting PM messages older than 48 hours."
-                logger.debug(f"/cleanpm stopped at {batch_start}: {e}")
-                break
+                # Fall back to 10-ID sub-batches so <48h messages near the 48h cutoff still get removed
+                hit_wall = False
+                for sub_end in range(current_end, batch_start - 1, -10):
+                    sub_ids = [mid for mid in range(max(batch_start, sub_end - 9), sub_end + 1) if mid != status_msg.id]
+                    if not sub_ids:
+                        continue
+                    try:
+                        sub_res = await client.delete_messages(chat_id, sub_ids)
+                        deleted_total += sub_res if isinstance(sub_res, int) else len(sub_ids)
+                    except FloodWait as fe:
+                        await asyncio.sleep(fe.value)
+                    except Exception:
+                        hit_wall = True
+                        break
+                    await asyncio.sleep(0.05)
+                if hit_wall or True:
+                    note = "Telegram restricts bots from deleting PM messages older than 48 hours."
+                    logger.debug(f"/cleanpm stopped at {batch_start}: {e}")
+                    break
 
         current_end = batch_start - 1
         if (end_id - current_end) % 500 == 0 and current_end >= start_id:

@@ -1,25 +1,28 @@
 import base64
+import hashlib
 import logging
 import re
 from struct import pack
 
-from marshmallow.exceptions import ValidationError
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, OperationFailure
 from pyrogram.file_id import FileId
-from umongo import Document, Instance, fields
 
 from database.users_chats_db import mongo_client
 from info import COLLECTION_NAME, DATABASE_NAME, USE_CAPTION_FILTER
-from utils import TTLCache, get_bot_setting
+from utils import (
+    FILES_SIZE_CACHE,
+    STATS_CACHE,
+    TTLCache,
+    get_bot_setting,
+)
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
 db = mongo_client[DATABASE_NAME]
-instance = Instance.from_db(db)
 
-SEARCH_CACHE = TTLCache(maxsize=500, ttl=180)
-FILE_CACHE = TTLCache(maxsize=1000, ttl=300)
+SEARCH_CACHE = TTLCache(maxsize=600, ttl=180)
+FILE_CACHE = TTLCache(maxsize=1200, ttl=300)
 
 MB = 1024 * 1024
 GB = 1024 * 1024 * 1024
@@ -50,36 +53,94 @@ BAD_NAME_FILTER = {
     '$or': [
         {'file_name': {'$in': ['Unknown', 'None', '']}},
         {'file_name': {'$regex': r'^.{0,2}$'}},
-        {'file_name': {'$not': {'$regex': r'[a-zA-Z]'}}},
-        {'file_name': {'$regex': r'^(video|document|doc|file|audio|voice|untitled|vid|img|aud|pxl|dji|mov|clip|record|screen[ _-]?recording)[ _\-0-9]*(\.[a-z0-9]{1,5})?$', '$options': 'i'}},
+        {'file_name': {'$not': {'$regex': r'[a-zA-Z0-9]'}}},
+        {
+            'file_name': {
+                '$regex': r'^(video|document|doc|file|audio|voice|untitled|vid|img|aud|pxl|dji|mov|clip|record|screen[ _-]?recording)[ _\-0-9]*(\.[a-z0-9]{1,5})?$',
+                '$options': 'i',
+            }
+        },
     ]
 }
-
-
-def invalidate_media_cache():
-    SEARCH_CACHE.clear()
-    FILE_CACHE.clear()
-
-
-@instance.register
-class Media(Document):
-    file_id = fields.StrField(attribute='_id')
-    file_ref = fields.StrField(allow_none=True)
-    file_name = fields.StrField(required=True)
-    file_size = fields.IntField(required=True)
-    file_type = fields.StrField(allow_none=True)
-    mime_type = fields.StrField(allow_none=True)
-    caption = fields.StrField(allow_none=True)
-
-    class Meta:
-        indexes = ('$file_name', 'file_type', 'file_size')
-        collection_name = COLLECTION_NAME
-
 
 _GENERIC_NAME_RE = re.compile(
     r'^(video|document|doc|file|audio|voice|untitled|vid|img|aud|pxl|dji|mov|clip|record|screen[ _-]?recording)[ _\-0-9]*(\.[a-z0-9]{1,5})?$',
     re.IGNORECASE,
 )
+
+_MEDIA_PROJECTION = {
+    '_id': 1,
+    'file_name': 1,
+    'file_size': 1,
+    'file_type': 1,
+    'mime_type': 1,
+    'caption': 1,
+}
+
+
+class MediaFile:
+    """Lightweight attribute wrapper over Motor documents (replaces uMongo overhead)."""
+
+    __slots__ = ('file_id', 'file_name', 'file_size', 'file_type', 'mime_type', 'caption')
+
+    def __init__(self, doc: dict):
+        self.file_id = doc.get('_id')
+        self.file_name = doc.get('file_name') or ''
+        self.file_size = doc.get('file_size') or 0
+        self.file_type = doc.get('file_type')
+        self.mime_type = doc.get('mime_type')
+        self.caption = doc.get('caption')
+
+
+class Media:
+    """Direct Motor collection wrapper preserving backward compatibility without uMongo."""
+
+    collection = db[COLLECTION_NAME]
+
+    @classmethod
+    async def ensure_indexes(cls):
+        existing_info = await cls.collection.index_information()
+        has_text_index = any(info.get('weights') for info in existing_info.values())
+        existing_prefixes = {
+            tuple(info.get('key', ()))[:1]
+            for info in existing_info.values()
+            if info.get('key')
+        }
+
+        if not has_text_index:
+            try:
+                await cls.collection.create_index([('file_name', 'text')])
+            except OperationFailure as e:
+                if e.code in (85, 86, 11000):
+                    logger.warning(f"Skipping text index creation on {cls.collection.name}: {e}")
+                else:
+                    raise
+
+        for field in ('file_type', 'file_size'):
+            if ((field, 1),) in existing_prefixes:
+                continue
+            try:
+                await cls.collection.create_index(field)
+            except OperationFailure as e:
+                if e.code in (85, 86, 11000):
+                    logger.warning(f"Skipping index creation on {cls.collection.name}.{field}: {e}")
+                else:
+                    raise
+
+    @classmethod
+    async def count_documents(cls, filter_doc: dict) -> int:
+        return await cls.collection.count_documents(filter_doc)
+
+    @classmethod
+    def find(cls, filter_doc: dict, projection=None):
+        return cls.collection.find(filter_doc, projection)
+
+
+def invalidate_media_cache():
+    SEARCH_CACHE.clear()
+    FILE_CACHE.clear()
+    FILES_SIZE_CACHE.clear()
+    STATS_CACHE.clear()
 
 
 def is_valid_media_record(file_name: str, file_size, file_type) -> bool:
@@ -90,7 +151,7 @@ def is_valid_media_record(file_name: str, file_size, file_type) -> bool:
         return False
     if not file_name or len(file_name) < 3 or file_name in ('Unknown', 'None'):
         return False
-    if not re.search(r'[a-zA-Z]', file_name):
+    if not re.search(r'[a-zA-Z0-9]', file_name):
         return False
     if _GENERIC_NAME_RE.match(file_name):
         return False
@@ -111,36 +172,47 @@ async def save_file(media):
         logger.warning(f"Skipped corrupt/unsearchable media: name={file_name!r}, size={file_size}, type={file_type}")
         return False, 2
 
-    file_id, file_ref = unpack_new_file_id(media.file_id)
+    file_id = unpack_new_file_id(media.file_id)
 
-    # Prevent duplicate (file_name, file_size) entries even with a different file_id
-    if await Media.collection.find_one({'file_name': file_name, 'file_size': file_size}, {'_id': 1}):
+    # Uses file_size_1 B-tree index first, avoiding full collection scan
+    if await Media.collection.find_one({'file_size': int(file_size), 'file_name': file_name}, {'_id': 1}):
         logger.warning(f'{raw_name} is already saved in database (duplicate name+size)')
         return False, 0
 
+    raw_caption = media.caption.html if getattr(media, 'caption', None) else None
+    if raw_caption and len(raw_caption) > 1024:
+        raw_caption = raw_caption[:1024]
+
+    doc = {
+        '_id': file_id,
+        'file_name': file_name,
+        'file_size': int(file_size),
+        'file_type': file_type,
+        'mime_type': getattr(media, 'mime_type', None),
+        'caption': raw_caption,
+    }
+
     try:
-        file = Media(
-            file_id=file_id,
-            file_ref=file_ref,
-            file_name=file_name,
-            file_size=file_size,
-            file_type=file_type,
-            mime_type=media.mime_type,
-            caption=media.caption.html if media.caption else None,
-        )
-    except ValidationError:
+        await Media.collection.insert_one(doc)
+    except DuplicateKeyError:
+        logger.warning(f'{raw_name} is already saved in database')
+        return False, 0
+    except Exception:
         logger.exception('Error occurred while saving file in database')
         return False, 2
-    else:
-        try:
-            await file.commit()
-        except DuplicateKeyError:
-            logger.warning(f'{raw_name} is already saved in database')
-            return False, 0
-        else:
-            invalidate_media_cache()
-            logger.info(f'{raw_name} is saved to database')
-            return True, 1
+
+    invalidate_media_cache()
+    logger.info(f'{raw_name} is saved to database')
+    return True, 1
+
+
+async def delete_file_by_id(file_id: str) -> bool:
+    """Auto-prune a dead/corrupt file record from DB and invalidate caches."""
+    res = await Media.collection.delete_one({'_id': file_id})
+    if res.deleted_count:
+        invalidate_media_cache()
+        return True
+    return False
 
 
 def _rank_results(files, query: str):
@@ -163,7 +235,6 @@ def _rank_results(files, query: str):
             tier = 3
         else:
             tier = 4
-        # Prefer cleaner/shorter titles within the same accuracy tier
         return (tier, len(name))
 
     return sorted(files, key=_score)
@@ -175,29 +246,34 @@ async def get_search_results(query, file_type=None, max_results=10, offset=0, fi
     clean_query = re.sub(r'[_\-\.\+]+', ' ', query).strip()
     words = [w for w in clean_query.split() if w]
     use_caption = bool(get_bot_setting('USE_CAPTION_FILTER', USE_CAPTION_FILTER))
-    cache_key = (clean_query.lower(), file_type, max_results, offset, use_caption)
+    cache_key = (clean_query.lower(), file_type or None, max_results, offset, use_caption)
     cached = SEARCH_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
-    async def _run(search_filter, natural_sort=True, rank_query=None):
-        total_results = await Media.count_documents(search_filter)
+    col = Media.collection
+
+    async def _run(search_filter, text_sort=False, rank_query=None):
+        total_results = await col.count_documents(search_filter)
         if total_results == 0:
             return [], '', 0
         next_offset = offset + max_results
         if next_offset >= total_results:
             next_offset = ''
-        cursor = Media.find(search_filter)
-        if natural_sort:
-            cursor.sort('$natural', -1)
-        # On page 1, fetch a wider candidate window to rank the most accurate match first
-        if rank_query and offset == 0 and total_results > max_results:
-            fetch_len = min(50, total_results)
-            candidates = await cursor.limit(fetch_len).to_list(length=fetch_len)
-            files = _rank_results(candidates, rank_query)[:max_results]
+
+        if text_sort:
+            proj = {**_MEDIA_PROJECTION, 'score': {'$meta': 'textScore'}}
+            cursor = col.find(search_filter, proj).sort([('score', {'$meta': 'textScore'})])
         else:
-            cursor.skip(offset).limit(max_results)
-            files = await cursor.to_list(length=max_results)
+            cursor = col.find(search_filter, _MEDIA_PROJECTION).sort('$natural', -1)
+
+        if rank_query and offset == 0 and total_results > max_results:
+            fetch_len = min(60, total_results)
+            raw_docs = await cursor.limit(fetch_len).to_list(length=fetch_len)
+            files = _rank_results([MediaFile(d) for d in raw_docs], rank_query)[:max_results]
+        else:
+            raw_docs = await cursor.skip(offset).limit(max_results).to_list(length=max_results)
+            files = [MediaFile(d) for d in raw_docs]
             if rank_query and offset == 0:
                 files = _rank_results(files, rank_query)
         return files, next_offset, total_results
@@ -206,25 +282,24 @@ async def get_search_results(query, file_type=None, max_results=10, offset=0, fi
     if not words:
         empty_filter = {'file_type': file_type} if file_type else {}
         if not file_type:
-            total_results = await Media.collection.estimated_document_count()
+            total_results = await col.estimated_document_count()
         else:
-            total_results = await Media.count_documents(empty_filter)
+            total_results = await col.count_documents(empty_filter)
         if total_results == 0:
             return [], '', 0
         next_offset = offset + max_results
         if next_offset >= total_results:
             next_offset = ''
-        cursor = Media.find(empty_filter).sort('$natural', -1).skip(offset).limit(max_results)
-        files = await cursor.to_list(length=max_results)
-        return files, next_offset, total_results
+        raw_docs = await col.find(empty_filter, _MEDIA_PROJECTION).sort('$natural', -1).skip(offset).limit(max_results).to_list(length=max_results)
+        return [MediaFile(d) for d in raw_docs], next_offset, total_results
 
-    # 1. Fast & accurate AND $text search (all words required) when caption filter is off
+    # 1. Fast & accurate AND $text search sorted by textScore when caption filter is off
     if words and not use_caption:
         and_terms = ' '.join(f'"{w.replace(chr(34), "")}"' for w in words)
         text_filter = {'$text': {'$search': and_terms}}
         if file_type:
             text_filter['file_type'] = file_type
-        files, next_offset, total_results = await _run(text_filter, natural_sort=False, rank_query=clean_query)
+        files, next_offset, total_results = await _run(text_filter, text_sort=True, rank_query=clean_query)
         if total_results > 0:
             res = (files, next_offset, total_results)
             SEARCH_CACHE[cache_key] = res
@@ -246,7 +321,7 @@ async def get_search_results(query, file_type=None, max_results=10, offset=0, fi
     if file_type:
         search_filter['file_type'] = file_type
 
-    files, next_offset, total_results = await _run(search_filter, rank_query=clean_query)
+    files, next_offset, total_results = await _run(search_filter, text_sort=False, rank_query=clean_query)
     if total_results > 0 or len(words) <= 1:
         res = (files, next_offset, total_results)
         SEARCH_CACHE[cache_key] = res
@@ -259,7 +334,7 @@ async def get_search_results(query, file_type=None, max_results=10, offset=0, fi
         u_filter = {'$or': [{'file_name': u_regex}, {'caption': u_regex}]} if use_caption else {'file_name': u_regex}
         if file_type:
             u_filter['file_type'] = file_type
-        res = await _run(u_filter, rank_query=clean_query)
+        res = await _run(u_filter, text_sort=False, rank_query=clean_query)
         SEARCH_CACHE[cache_key] = res
         return res
     except re.error:
@@ -270,20 +345,31 @@ async def get_file_details(query):
     cached = FILE_CACHE.get(query)
     if cached is not None:
         return cached
-    cursor = Media.find({'file_id': query})
-    res = await cursor.to_list(length=1)
+    doc = await Media.collection.find_one({'_id': query}, _MEDIA_PROJECTION)
+    res = [MediaFile(doc)] if doc else []
     if res:
         FILE_CACHE[query] = res
     return res
 
 
 async def get_total_files_size() -> int:
-    """Return sum of file_size across all indexed media documents."""
+    """Return cached sum of file_size across all indexed media documents."""
+    cached = FILES_SIZE_CACHE.get('total')
+    if cached is not None:
+        return cached
     agg = await Media.collection.aggregate(
         [{'$group': {'_id': None, 'size': {'$sum': {'$ifNull': ['$file_size', 0]}}}}],
         allowDiskUse=True,
     ).to_list(length=1)
-    return agg[0].get('size', 0) if agg else 0
+    total = agg[0].get('size', 0) if agg else 0
+    FILES_SIZE_CACHE['total'] = total
+    return total
+
+
+def _media_key_digest(name, size) -> bytes:
+    """Collision-safe 16-byte blake2b digest for streaming duplicate detection."""
+    payload = f"{name}\x00{size}".encode('utf-8', errors='replace')
+    return hashlib.blake2b(payload, digest_size=16).digest()
 
 
 async def _count_duplicates_streaming(col) -> int:
@@ -292,7 +378,7 @@ async def _count_duplicates_streaming(col) -> int:
     extra = 0
     cursor = col.find({}, {'_id': 0, 'file_name': 1, 'file_size': 1}).batch_size(2000)
     async for doc in cursor:
-        key = hash((doc.get('file_name'), doc.get('file_size')))
+        key = _media_key_digest(doc.get('file_name'), doc.get('file_size'))
         if key in seen:
             extra += 1
         else:
@@ -301,21 +387,21 @@ async def _count_duplicates_streaming(col) -> int:
 
 
 async def _find_duplicate_ids_streaming(col, limit: int = 0):
-    """Find extra duplicate _ids (or sample dicts) by streaming projected fields."""
-    seen = {}
+    """Find extra duplicate _ids (or sample dicts) safely without hash collisions."""
+    seen = set()
     dup_ids = []
     sample_counts = {}
     cursor = col.find({}, {'file_name': 1, 'file_size': 1}).batch_size(2000)
     async for doc in cursor:
         name = doc.get('file_name')
         size = doc.get('file_size')
-        key = hash((name, size))
+        key = _media_key_digest(name, size)
         if key in seen:
             dup_ids.append(doc['_id'])
             if limit and len(sample_counts) < limit:
                 sample_counts[key] = (name, size, sample_counts.get(key, (name, size, 1))[2] + 1)
         else:
-            seen[key] = doc['_id']
+            seen.add(key)
     if limit:
         return [
             {'file_name': n, 'file_size': s or 0, 'file_type': f"x{c}"}
@@ -365,7 +451,6 @@ async def get_media_audit_stats():
     agg = await col.aggregate(pipeline, allowDiskUse=True).to_list(length=1)
     data = agg[0] if agg else {}
 
-    # Count duplicates separately so large collections never blow $facet memory
     try:
         dup_agg = await col.aggregate(
             [
@@ -487,14 +572,10 @@ def encode_file_id(s: bytes) -> str:
     return base64.urlsafe_b64encode(r).decode().rstrip("=")
 
 
-def encode_file_ref(file_ref: bytes) -> str:
-    return base64.urlsafe_b64encode(file_ref).decode().rstrip("=")
-
-
-def unpack_new_file_id(new_file_id):
-    """Return file_id, file_ref"""
+def unpack_new_file_id(new_file_id) -> str:
+    """Return compact URL-safe file_id from Pyrogram file_id."""
     decoded = FileId.decode(new_file_id)
-    file_id = encode_file_id(
+    return encode_file_id(
         pack(
             "<iiqq",
             int(decoded.file_type),
@@ -503,5 +584,3 @@ def unpack_new_file_id(new_file_id):
             decoded.access_hash,
         )
     )
-    file_ref = encode_file_ref(decoded.file_reference)
-    return file_id, file_ref

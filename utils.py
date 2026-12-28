@@ -19,7 +19,9 @@ from database.users_chats_db import DEFAULT_BOT_SETTINGS, IST, db, ist_now
 from info import (
     ADMINS,
     AUTH_CHANNEL,
+    BATCH_FILE_CAPTION,
     CHANNELS,
+    CUSTOM_FILE_CAPTION,
     LOG_CHANNEL,
     SUPPORT_CHAT,
     UPDATE_CHANNEL,
@@ -82,6 +84,9 @@ class TTLCache:
 TOKENS = TTLCache(maxsize=5000, ttl=12 * 3600)
 SUB_CACHE = TTLCache(maxsize=5000, ttl=60)
 SPELL_CACHE = TTLCache(maxsize=1000, ttl=3600)
+INVITE_CACHE = TTLCache(maxsize=10, ttl=1800)
+STATS_CACHE = TTLCache(maxsize=5, ttl=300)
+FILES_SIZE_CACHE = TTLCache(maxsize=5, ttl=300)
 _gagala_blocked_until = 0.0
 
 LANGUAGE_ALERTS = {
@@ -90,6 +95,7 @@ LANGUAGE_ALERTS = {
     "tel": "కాపీరైట్ కారణంగా ఈ ఫైల్ 10 నిమిషాల్లో తొలగిపోతుంది, సేవ్డ్ సందేశాలలో పంపించండి!",
 }
 
+_SEARCH_PUNCT_RE = re.compile(r"[_\.\-\+\!\?\,\:\;\(\)\[\]\{\}\/\\\|\~\`\'\"@#$%^&*=]+")
 _SPELL_CLEAN_RE = re.compile(
     r"\b(pl(i|e)*?(s|z+|ease|se|ese)|((send|snd|giv(e)?|gib)(\sme)?)|movie(s)?|new|latest|"
     r"br((o|u)h?)*|h(e|a)?(l)*(o)*|file|find|full\smovie|any(one)|with\ssubtitle(s)?)",
@@ -110,11 +116,35 @@ class temp(object):
     ME = None
     U_NAME = None
     B_NAME = None
+    STARTED_AT = _time.monotonic()
     USERS_CANCEL = False
     GROUPS_CANCEL = False
-    SETTINGS = TTLCache(maxsize=1000, ttl=3600)
     VERIFY = TTLCache(maxsize=5000, ttl=12 * 3600)
     BOT_SETTINGS = dict(DEFAULT_BOT_SETTINGS)
+
+
+def normalize_search_query(text: str) -> str:
+    """Normalize punctuation while preserving Unicode letters and numbers."""
+    cleaned = _SEARCH_PUNCT_RE.sub(" ", (text or "").lower())
+    return " ".join(cleaned.split())
+
+
+def format_media_caption(title: str, size: str, raw_caption: Optional[str] = None, is_batch: bool = False) -> str:
+    """Format custom or default file caption safely capped at Telegram's 1024-char limit."""
+    template = BATCH_FILE_CAPTION if is_batch else CUSTOM_FILE_CAPTION
+    cap = raw_caption
+    if template:
+        try:
+            cap = template.format(
+                file_name='' if title is None else title,
+                file_size='' if size is None else size,
+                file_caption='' if raw_caption is None else raw_caption,
+            )
+        except Exception as e:
+            logger.exception(e)
+    if not cap:
+        cap = f"{title}"
+    return str(cap)[:1024]
 
 
 async def get_http_session() -> aiohttp.ClientSession:
@@ -156,9 +186,12 @@ async def add_new_user(client, user):
     today = now.date()
     time_str = now.strftime('%I:%M:%S %p')
     await db.add_user(user.id, user.first_name or "User")
+    STATS_CACHE.clear()
     total_users = await db.total_users_count()
     daily_users = await db.daily_users_count(today)
     username = f"@{user.username}" if user.username else "N/A"
+    if not LOG_CHANNEL:
+        return
     try:
         await client.send_message(
             LOG_CHANNEL,
@@ -175,6 +208,21 @@ async def add_new_user(client, user):
         )
     except Exception as e:
         logger.warning(f"Failed to send new user log: {e}")
+
+
+async def get_force_sub_link(client) -> Optional[str]:
+    """Return a cached invite link for AUTH_CHANNEL to prevent minting links on every /start."""
+    if not AUTH_CHANNEL:
+        return None
+    cached = INVITE_CACHE.get(AUTH_CHANNEL)
+    if cached:
+        return cached
+    channel_id = int(AUTH_CHANNEL) if str(AUTH_CHANNEL).replace("-", "").isdigit() else AUTH_CHANNEL
+    invite_obj = await client.create_chat_invite_link(channel_id)
+    link = invite_obj.invite_link
+    if link:
+        INVITE_CACHE[AUTH_CHANNEL] = link
+    return link
 
 
 async def is_subscribed(bot, query):
@@ -245,21 +293,6 @@ async def get_spell_suggestions(raw_text: str):
     return suggestions
 
 
-async def get_settings(group_id):
-    settings = temp.SETTINGS.get(group_id)
-    if not settings:
-        settings = await db.get_settings(group_id)
-        temp.SETTINGS[group_id] = settings
-    return settings
-
-
-async def save_group_settings(group_id, key, value):
-    current = dict(await get_settings(group_id))
-    current[key] = value
-    temp.SETTINGS[group_id] = current
-    await db.update_settings(group_id, current)
-
-
 def get_size(size):
     """Get size in readable format"""
     units = ["Bytes", "KB", "MB", "GB", "TB", "PB", "EB"]
@@ -272,6 +305,8 @@ def get_size(size):
 
 
 async def send_verification_log(bot, user, date_temp, time_temp):
+    if not LOG_CHANNEL:
+        return
     try:
         if isinstance(user, int):
             user = await bot.get_users(user)
@@ -298,7 +333,7 @@ async def verify_user(bot, user, token):
     if isinstance(user, int):
         user = await bot.get_users(user)
     await _ensure_user_doc(user)
-    TOKENS[user.id] = {token: True}
+    TOKENS[(user.id, token)] = True
     expiry = ist_now() + timedelta(hours=12)
     date_var = expiry.strftime("%Y-%m-%d")
     time_var = expiry.strftime("%H:%M:%S")
@@ -309,9 +344,18 @@ async def check_token(bot, user, token):
     if isinstance(user, int):
         user = await bot.get_users(user)
     await _ensure_user_doc(user)
-    user_tokens = TOKENS.get(user.id)
-    if user_tokens and token in user_tokens:
-        return not user_tokens[token]
+    key = (user.id, token)
+    ram_state = TOKENS.get(key)
+    if ram_state is False:
+        TOKENS[key] = True
+        await db.consume_pending_token(user.id, token)
+        return True
+    if ram_state is True:
+        return False
+    # Fallback to MongoDB if bot restarted since link generation
+    if await db.consume_pending_token(user.id, token):
+        TOKENS[key] = True
+        return True
     return False
 
 
@@ -376,7 +420,8 @@ async def get_token(bot, user, link, fileid):
         user = await bot.get_users(user)
     await _ensure_user_doc(user)
     token = ''.join(random.choices(string.ascii_letters + string.digits, k=7))
-    TOKENS[user.id] = {token: False}
+    TOKENS[(user.id, token)] = False
+    await db.save_pending_token(user.id, token)
     url = f"{link}verify-{user.id}-{token}-{fileid}"
     status = await get_verify_status(user.id)
     last_verified_date = (_parse_verify_datetime(status) - timedelta(hours=12)).date()
@@ -400,6 +445,60 @@ async def check_verification(bot, user):
     status = await get_verify_status(user.id)
     expiry = _parse_verify_datetime(status)
     return expiry >= ist_now()
+
+
+async def build_live_stats_text(force_refresh: bool = False) -> str:
+    """Shared cached /stats formatter for both /stats command and admin_stats callback."""
+    if not force_refresh:
+        cached = STATS_CACHE.get("stats_text")
+        if cached:
+            return cached
+
+    from database.ia_filterdb import Media, get_total_files_size
+
+    today = ist_now().date()
+    (
+        total_users,
+        banned_users,
+        today_users,
+        bot_status,
+        total_chats,
+        disabled_chats,
+        today_chats,
+        files,
+        files_size,
+        db_stats,
+    ) = await asyncio.gather(
+        db.total_users_count(),
+        db.col.count_documents({'ban_status.is_banned': True}),
+        db.daily_users_count(today),
+        db.get_bot_status(),
+        db.total_chat_count(),
+        db.grp.count_documents({'chat_status.is_disabled': True}),
+        db.daily_chats_count(today),
+        Media.collection.count_documents({}),
+        get_total_files_size(),
+        db.get_db_stats(),
+    )
+    disk_used = db_stats['total_size']
+    free = max(0, 536870912 - disk_used)
+    text = script.STATUS_TXT.format(
+        files=files,
+        files_size=get_size(files_size),
+        users=total_users,
+        banned=banned_users,
+        today_users=today_users,
+        active_users=bot_status['daily_active_users'],
+        chats=total_chats,
+        disabled=disabled_chats,
+        today_chats=today_chats,
+        data_size=get_size(db_stats['data_size']),
+        index_size=get_size(db_stats['index_size']),
+        disk_used=get_size(disk_used),
+        free_size=get_size(free),
+    )
+    STATS_CACHE["stats_text"] = text
+    return text
 
 
 def build_home_screen(user):
@@ -458,7 +557,6 @@ async def set_bot_setting(key: str, value):
     """Persist an UPPERCASE bot setting to MongoDB and update RAM immediately."""
     upper_key = str(key).upper()
     temp.BOT_SETTINGS[upper_key] = value
-    temp.SETTINGS.clear()
     await db.update_bot_setting(upper_key, value)
 
 
@@ -478,14 +576,15 @@ def build_admin_settings_text() -> str:
 
     inline_mode = "PUBLIC" if get_bot_setting('INLINE_PUBLIC', True) else "ADMIN ONLY"
     return (
-        "<b>⚙️ Bot Settings Panel (v5.0)</b>\n"
+        "<b>⚙️ Bot Settings Panel (v6.0)</b>\n"
         "<i>Tap any button below to toggle ON / OFF (stored in CAPS in DB):</i>\n\n"
         f"• <b>IS_VERIFY:</b> <code>{_st('IS_VERIFY')}</code> | <b>PM_FILTER_ON:</b> <code>{_st('PM_FILTER_ON')}</code>\n"
         f"• <b>USE_CAPTION_FILTER:</b> <code>{_st('USE_CAPTION_FILTER')}</code> | <b>PROTECT_CONTENT:</b> <code>{_st('PROTECT_CONTENT')}</code>\n"
         f"• <b>SINGLE_BUTTON:</b> <code>{_st('SINGLE_BUTTON')}</code> | <b>SPELL_CHECK_REPLY:</b> <code>{_st('SPELL_CHECK_REPLY')}</code>\n"
         f"• <b>AUTO_DELETE:</b> <code>{_st('AUTO_DELETE')}</code> | <b>P_TTI_SHOW_OFF:</b> <code>{_st('P_TTI_SHOW_OFF')}</code>\n"
-        f"• <b>MAINTENANCE_MODE:</b> <code>{_st('MAINTENANCE_MODE')}</code> | <b>AUTO_PROMO:</b> <code>{_st('AUTO_PROMO')}</code>\n"
-        f"• <b>NEW_FILE_NOTIFY:</b> <code>{_st('NEW_FILE_NOTIFY')}</code> | <b>INLINE_PUBLIC:</b> <code>{inline_mode}</code>\n"
+        f"• <b>GROUP_AUTO_CLEAN:</b> <code>{_st('GROUP_AUTO_CLEAN')}</code> | <b>MAINTENANCE_MODE:</b> <code>{_st('MAINTENANCE_MODE')}</code>\n"
+        f"• <b>AUTO_PROMO:</b> <code>{_st('AUTO_PROMO')}</code> (<code>{get_bot_setting('PROMO_INTERVAL_HOURS', 4)}h</code>) | <b>INLINE_PUBLIC:</b> <code>{inline_mode}</code>\n"
+        f"• <b>NEW_FILE_NOTIFY:</b> <code>{_st('NEW_FILE_NOTIFY')}</code> (Users: <code>{get_bot_setting('NOTIFY_USERS_LIMIT', 5)}</code>, Groups: <code>{get_bot_setting('NOTIFY_GROUPS_LIMIT', 3)}</code>)\n"
         f"• <b>DELETE_DELAY_MIN:</b> <code>{get_bot_setting('DELETE_DELAY_MIN', 10)} min</code> | <b>Channels:</b> <code>{len(CHANNELS)}</code>"
     )
 
@@ -497,20 +596,28 @@ def build_admin_settings_markup() -> InlineKeyboardMarkup:
         return InlineKeyboardButton(f"{icon} {label}", callback_data=f"bset#toggle#{key}")
 
     delay = get_bot_setting('DELETE_DELAY_MIN', 10)
+    promo_h = get_bot_setting('PROMO_INTERVAL_HOURS', 4)
+    u_lim = get_bot_setting('NOTIFY_USERS_LIMIT', 5)
+    g_lim = get_bot_setting('NOTIFY_GROUPS_LIMIT', 3)
     inline_btn_text = "🌐 Inline: Public" if get_bot_setting('INLINE_PUBLIC', True) else "🔒 Inline: Admin"
     return InlineKeyboardMarkup([
         [_btn("IS_VERIFY", "IS_VERIFY"), _btn("PM_FILTER_ON", "PM_FILTER_ON")],
         [_btn("CAPTION_FILTER", "USE_CAPTION_FILTER"), _btn("PROTECT_CONTENT", "PROTECT_CONTENT")],
         [_btn("SINGLE_BUTTON", "SINGLE_BUTTON"), _btn("SPELL_CHECK", "SPELL_CHECK_REPLY")],
         [_btn("AUTO_DELETE", "AUTO_DELETE"), _btn("P_TTI_SHOW_OFF", "P_TTI_SHOW_OFF")],
-        [_btn("MAINTENANCE", "MAINTENANCE_MODE"), _btn("AUTO_PROMO", "AUTO_PROMO")],
-        [_btn("NEW_FILE_NOTIFY", "NEW_FILE_NOTIFY"), InlineKeyboardButton(inline_btn_text, callback_data="bset#toggle#INLINE_PUBLIC")],
+        [_btn("GRP_AUTO_CLEAN", "GROUP_AUTO_CLEAN"), _btn("MAINTENANCE", "MAINTENANCE_MODE")],
+        [_btn("AUTO_PROMO", "AUTO_PROMO"), _btn("NEW_FILE_NOTIFY", "NEW_FILE_NOTIFY")],
         [
+            InlineKeyboardButton(inline_btn_text, callback_data="bset#toggle#INLINE_PUBLIC"),
             InlineKeyboardButton(f"⏱ Delay: {delay}m", callback_data="bset#cycle#DELETE_DELAY_MIN"),
-            InlineKeyboardButton("📢 Send Promo Now", callback_data="bset#promo_now#0"),
         ],
         [
-            InlineKeyboardButton("🔄 Reset Defaults", callback_data="bset#reset#0"),
-            InlineKeyboardButton("🏠 Admin Home", callback_data="start"),
+            InlineKeyboardButton(f"⏰ Promo: {promo_h}h", callback_data="bset#cycle#PROMO_INTERVAL_HOURS"),
+            InlineKeyboardButton(f"🔔 U:{u_lim} G:{g_lim}", callback_data="bset#cycle#NOTIFY_LIMITS"),
         ],
+        [
+            InlineKeyboardButton("📢 Send Promo Now", callback_data="bset#promo_now#0"),
+            InlineKeyboardButton("🔄 Reset Defaults", callback_data="bset#reset#0"),
+        ],
+        [InlineKeyboardButton("🏠 Admin Home", callback_data="start")],
     ])

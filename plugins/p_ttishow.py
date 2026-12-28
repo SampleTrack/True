@@ -1,4 +1,4 @@
-import asyncio
+import html
 import os
 
 from pyrogram import Client, enums, filters
@@ -7,10 +7,9 @@ from pyrogram.errors.exceptions.bad_request_400 import MessageTooLong, PeerIdInv
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from Script import script
-from database.ia_filterdb import Media, get_total_files_size
 from database.users_chats_db import db, ist_now
 from info import ADMINS, LOG_CHANNEL, SUPPORT_CHAT
-from utils import get_size, temp
+from utils import STATS_CACHE, build_live_stats_text, temp
 
 
 @Client.on_message(filters.new_chat_members & filters.group)
@@ -27,6 +26,7 @@ async def save_group(bot, message):
             message.chat.title,
             message.chat.username,
         )
+        STATS_CACHE.clear()
 
         now = ist_now()
         current_time = now.strftime("%I:%M:%S %p")
@@ -46,7 +46,7 @@ async def save_group(bot, message):
                 await bot.send_message(
                     LOG_CHANNEL,
                     script.LOG_TEXT_G.format(
-                        a=message.chat.title,
+                        a=html.escape(message.chat.title or "Group"),
                         b=message.chat.id,
                         c=f"@{message.chat.username}" if message.chat.username else "N/A",
                         d=total_members,
@@ -57,6 +57,7 @@ async def save_group(bot, message):
                         i=referrer,
                         j=temp.U_NAME,
                     ),
+                    parse_mode=enums.ParseMode.HTML,
                 )
             except Exception:
                 pass
@@ -93,9 +94,10 @@ async def leave_a_chat(bot, message):
             chat_id=chat,
             text='<b>Hello Friends, \nMy admin has told me to leave from group so i go! If you wanna add me again contact my support group.</b>',
             reply_markup=InlineKeyboardMarkup(buttons),
+            parse_mode=enums.ParseMode.HTML,
         )
         await bot.leave_chat(chat)
-        await message.reply(f"left the chat `{chat}`")
+        await message.reply(f"Left the chat <code>{chat}</code>", parse_mode=enums.ParseMode.HTML)
     except Exception as e:
         await message.reply(f'Error - {e}')
 
@@ -115,16 +117,18 @@ async def disable_chat(bot, message):
     if not cha_t:
         return await message.reply("Chat Not Found In DB")
     if cha_t['is_disabled']:
-        return await message.reply(f"This chat is already disabled:\nReason-<code> {cha_t['reason']} </code>")
+        return await message.reply(f"This chat is already disabled:\nReason-<code> {html.escape(str(cha_t['reason']))} </code>", parse_mode=enums.ParseMode.HTML)
     await db.disable_chat(chat_, reason)
     temp.BANNED_CHATS.add(chat_)
+    STATS_CACHE.clear()
     await message.reply('Chat Successfully Disabled')
     try:
         buttons = [[InlineKeyboardButton('Support', url=SUPPORT_CHAT)]]
         await bot.send_message(
             chat_id=chat_,
-            text=f'<b>Hello Friends, \nMy admin has told me to leave from group so i go! If you wanna add me again contact my support group.</b> \nReason : <code>{reason}</code>',
+            text=f'<b>Hello Friends, \nMy admin has told me to leave from group so i go! If you wanna add me again contact my support group.</b> \nReason : <code>{html.escape(reason)}</code>',
             reply_markup=InlineKeyboardMarkup(buttons),
+            parse_mode=enums.ParseMode.HTML,
         )
         await bot.leave_chat(chat_)
     except Exception as e:
@@ -146,56 +150,15 @@ async def re_enable_chat(bot, message):
         return await message.reply('This chat is not yet disabled.')
     await db.re_enable_chat(chat_)
     temp.BANNED_CHATS.discard(chat_)
+    STATS_CACHE.clear()
     await message.reply("Chat Successfully re-enabled")
 
 
 @Client.on_message(filters.command('stats') & filters.user(ADMINS))
 async def get_ststs(bot, message):
-    rju = await message.reply('Fetching stats..')
-    today = ist_now().date()
-    (
-        total_users,
-        banned_users,
-        today_users,
-        bot_status,
-        total_chats,
-        disabled_chats,
-        today_chats,
-        files,
-        files_size,
-        db_stats,
-    ) = await asyncio.gather(
-        db.total_users_count(),
-        db.col.count_documents({'ban_status.is_banned': True}),
-        db.daily_users_count(today),
-        db.get_bot_status(),
-        db.total_chat_count(),
-        db.grp.count_documents({'chat_status.is_disabled': True}),
-        db.daily_chats_count(today),
-        Media.collection.count_documents({}),
-        get_total_files_size(),
-        db.get_db_stats(),
-    )
-    disk_used = db_stats['total_size']
-    free = max(0, 536870912 - disk_used)
-    await rju.edit(
-        script.STATUS_TXT.format(
-            files=files,
-            files_size=get_size(files_size),
-            users=total_users,
-            banned=banned_users,
-            today_users=today_users,
-            active_users=bot_status['daily_active_users'],
-            chats=total_chats,
-            disabled=disabled_chats,
-            today_chats=today_chats,
-            data_size=get_size(db_stats['data_size']),
-            index_size=get_size(db_stats['index_size']),
-            disk_used=get_size(disk_used),
-            free_size=get_size(free),
-        ),
-        parse_mode=enums.ParseMode.HTML,
-    )
+    rju = await message.reply('Fetching stats...')
+    text = await build_live_stats_text(force_refresh=True)
+    await rju.edit(text, parse_mode=enums.ParseMode.HTML)
 
 
 @Client.on_message(filters.command('invite') & filters.user(ADMINS))
@@ -239,6 +202,7 @@ async def ban_a_user(bot, message):
         return await message.reply(f"{k.mention} is already banned\nReason: {jar['ban_reason']}")
     await db.ban_user(k.id, reason)
     temp.BANNED_USERS.add(k.id)
+    STATS_CACHE.clear()
     await message.reply(f"Successfully banned {k.mention}")
 
 
@@ -265,26 +229,29 @@ async def unban_a_user(bot, message):
         return await message.reply(f"{k.mention} is not yet banned.")
     await db.remove_ban(k.id)
     temp.BANNED_USERS.discard(k.id)
+    STATS_CACHE.clear()
     await message.reply(f"Successfully unbanned {k.mention}")
 
 
 @Client.on_message(filters.command('users') & filters.user(ADMINS))
 async def list_users(bot, message):
-    raju = await message.reply('Getting List Of Users')
+    raju = await message.reply('Getting List Of Users...')
     users = await db.get_all_users()
-    out = "Users Saved In DB Are:\n\n"
+    out = "<b>Users Saved In DB:</b>\n\n"
+    plain_lines = ["Users Saved In DB:\n"]
     async for user in users:
-        out += f"<a href=tg://user?id={user['id']}>{user.get('name', 'User')}</a>"
-        if user.get('ban_status', {}).get('is_banned'):
-            out += '( Banned User )'
-        out += '\n'
+        uid = user.get('id')
+        name = html.escape(str(user.get('name', 'User')))
+        banned_tag = " (Banned)" if user.get('ban_status', {}).get('is_banned') else ""
+        out += f"<a href='tg://user?id={uid}'>{name}</a>{banned_tag}\n"
+        plain_lines.append(f"{user.get('name', 'User')} [{uid}]{banned_tag}\n")
     try:
-        await raju.edit_text(out)
+        await raju.edit_text(out, parse_mode=enums.ParseMode.HTML)
     except MessageTooLong:
         path = 'users.txt'
         try:
             with open(path, 'w+', encoding='utf-8') as outfile:
-                outfile.write(out)
+                outfile.writelines(plain_lines)
             await message.reply_document(path, caption="List Of Users")
         finally:
             if os.path.exists(path):
@@ -293,21 +260,23 @@ async def list_users(bot, message):
 
 @Client.on_message(filters.command('chats') & filters.user(ADMINS))
 async def list_chats(bot, message):
-    raju = await message.reply('Getting List Of chats')
+    raju = await message.reply('Getting List Of Chats...')
     chats = await db.get_all_chats()
-    out = "Chats Saved In DB Are:\n\n"
+    out = "<b>Chats Saved In DB:</b>\n\n"
+    plain_lines = ["Chats Saved In DB:\n"]
     async for chat in chats:
-        out += f"**Title:** `{chat.get('title', 'Unknown')}`\n**- ID:** `{chat['id']}`"
-        if chat.get('chat_status', {}).get('is_disabled'):
-            out += '( Disabled Chat )'
-        out += '\n'
+        cid = chat.get('id')
+        title = html.escape(str(chat.get('title', 'Unknown')))
+        dis_tag = " (Disabled)" if chat.get('chat_status', {}).get('is_disabled') else ""
+        out += f"<b>Title:</b> <code>{title}</code> | <b>ID:</b> <code>{cid}</code>{dis_tag}\n"
+        plain_lines.append(f"{chat.get('title', 'Unknown')} [{cid}]{dis_tag}\n")
     try:
-        await raju.edit_text(out)
+        await raju.edit_text(out, parse_mode=enums.ParseMode.HTML)
     except MessageTooLong:
         path = 'chats.txt'
         try:
             with open(path, 'w+', encoding='utf-8') as outfile:
-                outfile.write(out)
+                outfile.writelines(plain_lines)
             await message.reply_document(path, caption="List Of Chats")
         finally:
             if os.path.exists(path):

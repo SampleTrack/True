@@ -10,13 +10,19 @@ from pyrogram.types import (
     InlineQueryResultArticle,
     InlineQueryResultCachedAudio,
     InlineQueryResultCachedDocument,
-    InlineQueryResultCachedVideo,
     InputTextMessageContent,
 )
 
 from database.ia_filterdb import get_search_results
-from info import ADMINS, AUTH_CHANNEL, AUTH_USERS, CACHE_TIME, CUSTOM_FILE_CAPTION
-from utils import get_bot_setting, get_size, is_maintenance_active, is_subscribed, temp
+from info import ADMINS, AUTH_CHANNEL, AUTH_USERS, CACHE_TIME
+from utils import (
+    format_media_caption,
+    get_bot_setting,
+    get_size,
+    is_maintenance_active,
+    is_subscribed,
+    temp,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,10 +37,8 @@ async def inline_users(query: InlineQuery):
     uid = query.from_user.id
     if uid in temp.BANNED_USERS:
         return False
-    # When INLINE_PUBLIC is True, allow all non-banned users
     if get_bot_setting('INLINE_PUBLIC', True):
         return True
-    # When INLINE_PUBLIC is False (Admin Only), restrict to ADMINS and AUTH_USERS
     return uid in ADMINS or (bool(AUTH_USERS) and uid in AUTH_USERS)
 
 
@@ -66,7 +70,7 @@ def _build_article_fallback(files, reply_markup):
 
 
 async def _answer_safe(query, results, cache_time, switch_pm_text, switch_pm_parameter, next_offset="", fallback_articles=None):
-    """Answer inline query safely, falling back to Article list on any BadRequest (e.g. VideoContentTypeInvalid / DocumentInvalid)."""
+    """Answer inline query safely, falling back to Article list on any BadRequest (e.g. DocumentInvalid)."""
     safe_text = _safe_pm_text(switch_pm_text)
     try:
         await query.answer(
@@ -143,14 +147,13 @@ async def answer(bot, query):
         return
 
     if '|' in query.query:
-        string, file_type = query.query.split('|', maxsplit=1)
-        string = string.strip()
-        file_type = file_type.strip().lower()
+        raw_string, raw_type = query.query.split('|', maxsplit=1)
+        string = raw_string.strip()
+        file_type = raw_type.strip().lower() or None
     else:
         string = query.query.strip()
         file_type = None
 
-    # Avoid slow 1-character scans while user is still typing
     if len(string) == 1:
         try:
             await query.answer(
@@ -178,32 +181,10 @@ async def answer(bot, query):
     for file in files:
         title = (file.file_name or "Untitled")[:200]
         size = get_size(file.file_size or 0)
-        f_caption = file.caption
-        if CUSTOM_FILE_CAPTION:
-            try:
-                f_caption = CUSTOM_FILE_CAPTION.format(
-                    file_name=title,
-                    file_size=size,
-                    file_caption='' if f_caption is None else f_caption,
-                )
-            except Exception as e:
-                logger.exception(e)
-        if f_caption is None:
-            f_caption = title
-        f_caption = str(f_caption)[:1020]
-
+        f_caption = format_media_caption(title, size, file.caption)[:1020]
         desc = f'Size: {size}\nType: {file.file_type}'
-        if file.file_type == "video" and getattr(file, "mime_type", None) == "video/mp4":
-            results.append(
-                InlineQueryResultCachedVideo(
-                    video_file_id=file.file_id,
-                    title=title,
-                    caption=f_caption,
-                    description=desc,
-                    reply_markup=reply_markup,
-                )
-            )
-        elif file.file_type == "audio":
+
+        if file.file_type == "audio":
             results.append(
                 InlineQueryResultCachedAudio(
                     audio_file_id=file.file_id,
@@ -212,6 +193,7 @@ async def answer(bot, query):
                 )
             )
         else:
+            # Send videos as CachedDocument to avoid Telegram VIDEO_CONTENT_TYPE_INVALID on non-streamable MKV/MP4s
             results.append(
                 InlineQueryResultCachedDocument(
                     title=title,

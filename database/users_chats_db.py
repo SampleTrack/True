@@ -9,7 +9,6 @@ from info import (
     DATABASE_URI,
     AUTO_DELETE,
     IS_VERIFY,
-    MELCOW_NEW_USERS,
     PM_FILTER_ON,
     P_TTI_SHOW_OFF,
     SINGLE_BUTTON,
@@ -31,7 +30,7 @@ DEFAULT_BOT_SETTINGS = {
     'SPELL_CHECK_REPLY': SPELL_CHECK_REPLY,
     'AUTO_DELETE': AUTO_DELETE,
     'P_TTI_SHOW_OFF': P_TTI_SHOW_OFF,
-    'MELCOW_NEW_USERS': MELCOW_NEW_USERS,
+    'GROUP_AUTO_CLEAN': True,
     'MAINTENANCE_MODE': False,
     'AUTO_PROMO': False,
     'NEW_FILE_NOTIFY': False,
@@ -252,25 +251,38 @@ class Database:
         chat_status = dict(is_disabled=False, reason="")
         await self.grp.update_one({'id': int(id)}, {'$set': {'chat_status': chat_status}})
 
-    async def update_settings(self, id, settings):
-        await self.grp.update_one({'id': int(id)}, {'$set': {'settings': settings}})
+    async def save_pending_token(self, id: int, token: str):
+        """Persist verification token on user doc (max 3 recent) so Render restarts keep links valid."""
+        now = ist_now()
+        await self.col.update_one(
+            {'id': int(id)},
+            {'$push': {'pending_tokens': {'$each': [{'t': token, 'ts': now}], '$slice': -3}}},
+            upsert=True,
+        )
 
-    async def get_settings(self, id):
-        default = {
-            'button': SINGLE_BUTTON,
-            'botpm': P_TTI_SHOW_OFF,
-            'file_secure': PROTECT_CONTENT,
-            'spell_check': SPELL_CHECK_REPLY,
-            'welcome': MELCOW_NEW_USERS,
-            'auto_delete': AUTO_DELETE,
-        }
-        chat = await self.grp.find_one({'id': int(id)}, {'settings': 1})
-        if chat:
-            saved_settings = chat.get('settings', {}) or {}
-            merged = dict(default)
-            merged.update(saved_settings)
-            return merged
-        return default
+    async def consume_pending_token(self, id: int, token: str, max_age_hours: int = 12) -> bool:
+        """Validate and atomically consume a persisted verification token."""
+        doc = await self.col.find_one({'id': int(id)}, {'pending_tokens': 1})
+        if not doc:
+            return False
+        cutoff = datetime.utcnow() - timedelta(hours=max_age_hours)
+        valid = False
+        for item in doc.get('pending_tokens', []):
+            if item.get('t') == token:
+                ts = item.get('ts')
+                if ts is None or ts.replace(tzinfo=None) >= cutoff:
+                    valid = True
+                    break
+        if valid:
+            await self.col.update_one(
+                {'id': int(id)},
+                {'$pull': {'pending_tokens': {'t': token}}},
+            )
+        return valid
+
+    async def delete_user(self, id: int):
+        """Remove permanently deactivated user accounts from DB."""
+        await self.col.delete_one({'id': int(id)})
 
     async def disable_chat(self, chat, reason="No Reason"):
         chat_status = dict(is_disabled=True, reason=reason)
@@ -467,6 +479,19 @@ class Database:
                 {'$project': {'_id': 0, 'id': 1, 'title': 1}},
             ]).to_list(length=int(group_limit))
         return [u['id'] for u in users], [g['id'] for g in groups]
+
+    async def get_last_promo_at(self) -> float:
+        """Return persisted Unix timestamp of last auto-promo cycle."""
+        doc = await self.bot_cfg.find_one({'_id': 'AUTOMATION_STATE'})
+        return float(doc.get('LAST_PROMO_AT', 0.0)) if doc else 0.0
+
+    async def set_last_promo_at(self, ts: float):
+        """Persist Unix timestamp of last auto-promo cycle across restarts."""
+        await self.bot_cfg.update_one(
+            {'_id': 'AUTOMATION_STATE'},
+            {'$set': {'LAST_PROMO_AT': float(ts)}},
+            upsert=True,
+        )
 
 
 db = Database(mongo_client, DATABASE_NAME)

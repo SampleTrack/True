@@ -6,12 +6,21 @@ import re
 
 from pyrogram import Client, enums, filters
 from pyrogram.enums import ChatMemberStatus
-from pyrogram.errors import ChatAdminRequired, FloodWait, MessageDeleteForbidden, MessageNotModified, PeerIdInvalid, SlowmodeWait, UserIsBlocked
+from pyrogram.errors import (
+    BadRequest,
+    ChatAdminRequired,
+    FloodWait,
+    MessageDeleteForbidden,
+    MessageNotModified,
+    PeerIdInvalid,
+    SlowmodeWait,
+    UserIsBlocked,
+)
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
 from Script import script
-from database.ia_filterdb import Media, get_file_details, get_search_results, get_total_files_size
-from database.users_chats_db import db, ist_now
+from database.ia_filterdb import delete_file_by_id, get_file_details, get_search_results
+from database.users_chats_db import db
 from info import ADMINS, AUTH_CHANNEL, FILE_CHANNEL, FILE_FORWARD, HOW_TO_VERIFY, IS_VERIFY, UPDATE_CHANNEL
 from plugins.dbclean import _build_report
 from utils import (
@@ -20,15 +29,16 @@ from utils import (
     build_admin_settings_markup,
     build_admin_settings_text,
     build_home_screen,
+    build_live_stats_text,
     check_verification,
     get_bot_setting,
-    get_settings,
     get_size,
     get_spell_suggestions,
     get_token,
     get_verify_status,
     is_maintenance_active,
     is_subscribed,
+    normalize_search_query,
     safe_delete,
     temp,
 )
@@ -42,23 +52,38 @@ USER_SPAM_CACHE = TTLCache(maxsize=5000, ttl=600)
 ADMIN_CACHE = TTLCache(maxsize=1000, ttl=300)
 CLEAN_GROUP_STOP = set()
 
-
-def _gm_delay() -> int:
-    return max(1, int(get_bot_setting('DELETE_DELAY_MIN', 10) or 10)) * 60
-
+_BYPASS_COMMANDS = [
+    "start", "help", "about", "ping", "verification",
+    "cleangroup", "purge", "purgegroup", "cleanpm", "purgepm",
+    "stats", "settings", "dbclean", "ban", "unban",
+    "disable", "enable", "invite", "leave", "users", "chats",
+    "channel", "logs", "delete",
+    "broadcast", "pinbroadcast", "grp_broadcast", "pin_grp_broadcast",
+    "addpromo", "listpromo", "delpromo",
+]
 
 LINK_RE = re.compile(r"(https?://|t\.me/|telegram\.me/|telegram\.dog/|www\.)\S+", re.IGNORECASE)
 MENTION_RE = re.compile(r"@[a-zA-Z0-9_]{3,}")
 IGNORE_TEXTS = {"hi", "hello", "ok", "hmm", "thanks", "thank you", "good morning", "good night", "yes", "no", "lol"}
 
 
+def _gm_delay() -> int:
+    return max(1, int(get_bot_setting('DELETE_DELAY_MIN', 10) or 10)) * 60
+
+
 async def is_admin(client: Client, chat_id: int, user_id: int) -> bool:
-    """Fast check for administrative privileges."""
+    """Fast RAM-cached check for administrative privileges."""
     if user_id in ADMINS:
         return True
+    key = (chat_id, user_id)
+    cached = ADMIN_CACHE.get(key)
+    if cached is not None:
+        return cached
     try:
         member = await client.get_chat_member(chat_id, user_id)
-        return member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+        is_adm = member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+        ADMIN_CACHE[key] = is_adm
+        return is_adm
     except Exception:
         return False
 
@@ -79,7 +104,7 @@ def generate_file_buttons(files, pre, button_setting):
     ]
 
 
-async def deliver_file(client, query, file_id, ident, settings):
+async def deliver_file(client, query, file_id, ident):
     """Unified file delivery mechanism with force-sub and verification guards."""
     if AUTH_CHANNEL and not await is_subscribed(client, query):
         return await query.answer(
@@ -113,7 +138,8 @@ async def deliver_file(client, query, file_id, ident, settings):
                 parse_mode=enums.ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(btn),
             )
-            asyncio.create_task(safe_delete(verify_msg, _gm_delay()))
+            if get_bot_setting('AUTO_DELETE', False):
+                asyncio.create_task(safe_delete(verify_msg, _gm_delay()))
             return await query.answer("Verification required! Check private messages.", show_alert=True)
         except (UserIsBlocked, PeerIdInvalid):
             return await query.answer(url=f"https://t.me/{temp.U_NAME}?start={ident}_{file_id}")
@@ -127,11 +153,13 @@ async def deliver_file(client, query, file_id, ident, settings):
 
     try:
         if FILE_CHANNEL:
+            file_cap = script.CHANNEL_CAP.format(query.from_user.mention, safe_title, safe_chat_title)[:1024]
             file_send = await client.send_cached_media(
                 chat_id=FILE_CHANNEL,
                 file_id=file_id,
-                caption=script.CHANNEL_CAP.format(query.from_user.mention, safe_title, safe_chat_title),
+                caption=file_cap,
                 protect_content=is_protected,
+                parse_mode=enums.ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton("Update Channel", url=UPDATE_CHANNEL)],
                     [InlineKeyboardButton('Hindi', 'hin'), InlineKeyboardButton('Marathi', 'mar'), InlineKeyboardButton('Telugu', 'tel')],
@@ -168,14 +196,22 @@ async def deliver_file(client, query, file_id, ident, settings):
             if get_bot_setting('AUTO_DELETE', False):
                 asyncio.create_task(safe_delete(file_send, _gm_delay()))
         else:
+            file_cap = script.FILE_MSG.format(query.from_user.mention, safe_title, size)[:1024]
             await client.send_cached_media(
                 chat_id=query.from_user.id,
                 file_id=file_id,
-                caption=script.FILE_MSG.format(query.from_user.mention, safe_title, size),
+                caption=file_cap,
                 protect_content=is_protected,
                 parse_mode=enums.ParseMode.HTML,
             )
             await query.answer('File sent to your private messages!')
+    except BadRequest as e:
+        err_up = str(e).upper()
+        if "FILE_ID_INVALID" in err_up or "MEDIA_EMPTY" in err_up:
+            await delete_file_by_id(file_id)
+            return await query.answer("File is unavailable and removed from index.", show_alert=True)
+        logger.exception(e)
+        await query.answer(url=f"https://t.me/{temp.U_NAME}?start={ident}_{file_id}")
     except (UserIsBlocked, PeerIdInvalid):
         await query.answer('Start/unblock the bot in private chat to receive your files!', show_alert=True)
     except Exception as e:
@@ -406,7 +442,8 @@ async def clean_group_callback(client, query):
         await _run_group_purge(client, target_chat_id, start_id, end_id, query.message, auto_delete_status=False)
 
 
-@Client.on_message(filters.group & filters.incoming & ~filters.command(["cleangroup", "purge"]))
+# Run in group=1 so group=0 handlers (new_chat_members save_group & admin commands) are never shadowed
+@Client.on_message(filters.group & filters.incoming & ~filters.service & ~filters.command(_BYPASS_COMMANDS), group=1)
 async def give_filter(client, message):
     if not message.from_user:
         return
@@ -419,42 +456,41 @@ async def give_filter(client, message):
     asyncio.create_task(db.track_user_activity(user_id, message.from_user.first_name or "User"))
 
     is_user_admin = await is_admin(client, chat_id, user_id)
+    group_auto_clean = bool(get_bot_setting('GROUP_AUTO_CLEAN', True))
 
     if not is_user_admin:
-        if message.service:
-            return
-        # Delete non-text media/stickers/forwards from non-admins immediately
         if not message.text or message.forward_date or message.forward_from_chat:
-            return await safe_delete(message)
+            if group_auto_clean:
+                await safe_delete(message)
+            return
 
         text = message.text.strip()
         text_lower = text.lower()
 
-        # Block links, @mentions, unwanted commands, gibberish/short/long spam, and greetings
         if (
             LINK_RE.search(text)
             or MENTION_RE.search(text)
             or len(text) < 3
             or len(text) > 300
-            or text_lower.startswith(("!", ".", ","))
-            or (text_lower.startswith("/") and not text_lower.startswith("/start"))
+            or text_lower.startswith(("!", ".", ",", "/"))
             or text_lower in IGNORE_TEXTS
-            or not re.search(r'[a-zA-Z0-9]', text)
         ):
-            return await safe_delete(message)
+            if group_auto_clean:
+                await safe_delete(message)
+            return
 
         cache_key = (chat_id, user_id)
         last_text, count = USER_SPAM_CACHE.get(cache_key) or (None, 0)
         if last_text == text_lower:
             count += 1
             USER_SPAM_CACHE[cache_key] = (text_lower, count)
-            if count >= 3:
+            if count >= 3 and group_auto_clean:
                 return await safe_delete(message)
         else:
             USER_SPAM_CACHE[cache_key] = (text_lower, 1)
 
-        # Clean all non-admin old messages after _gm_delay() (admins & owners are exempt)
-        asyncio.create_task(safe_delete(message, _gm_delay()))
+        if group_auto_clean or get_bot_setting('AUTO_DELETE', False):
+            asyncio.create_task(safe_delete(message, _gm_delay()))
     else:
         if not message.text:
             return
@@ -462,25 +498,27 @@ async def give_filter(client, message):
         if len(text_lower) < 3 or text_lower.startswith(("/", "!", ".", ",")) or text_lower in IGNORE_TEXTS:
             return
 
-    search = " ".join(re.sub(r'[^a-zA-Z0-9 ]', ' ', text_lower).split())
+    search = normalize_search_query(text_lower)
     if not search:
         return
 
-    await auto_filter(client, message, search=search)
+    await auto_filter(client, message, search=search, is_user_admin=is_user_admin)
 
 
-async def auto_filter(client, msg, spoll=False, search=None):
+async def auto_filter(client, msg, spoll=False, search=None, is_user_admin: bool = False):
     if not spoll:
         message = msg
         query_text = search or message.text.strip().lower()
         files, offset, total_results = await get_search_results(query_text, offset=0, filter=True)
         if not files:
             if get_bot_setting('SPELL_CHECK_REPLY', True):
-                return await advantage_spell_chok(msg)
+                return await advantage_spell_chok(msg, is_user_admin=is_user_admin)
             return
     else:
         message = msg.message.reply_to_message
         query_text, files, offset, total_results = spoll
+        if message and message.from_user:
+            is_user_admin = await is_admin(client, message.chat.id, message.from_user.id)
 
     pre = 'filep' if get_bot_setting('PROTECT_CONTENT', False) else 'file'
     btn = generate_file_buttons(files, pre, bool(get_bot_setting('SINGLE_BUTTON', True)))
@@ -507,7 +545,6 @@ async def auto_filter(client, msg, spoll=False, search=None):
             reply_markup=InlineKeyboardMarkup(btn),
         )
         if get_bot_setting('AUTO_DELETE', False):
-            asyncio.create_task(safe_delete(message, _gm_delay()))
             asyncio.create_task(safe_delete(status_msg, _gm_delay()))
     else:
         status_msg = await msg.message.edit_text(
@@ -516,8 +553,6 @@ async def auto_filter(client, msg, spoll=False, search=None):
             reply_markup=InlineKeyboardMarkup(btn),
         )
         if get_bot_setting('AUTO_DELETE', False):
-            if message:
-                asyncio.create_task(safe_delete(message, _gm_delay()))
             asyncio.create_task(safe_delete(status_msg, _gm_delay()))
 
 
@@ -595,7 +630,10 @@ async def advantage_spoll_choker(bot, query):
         asyncio.create_task(safe_delete(err_msg, 5))
 
 
-@Client.on_callback_query(group=1)
+@Client.on_callback_query(
+    filters.regex(r"^(file|filep|checksub|checksubp)#|^(close_data|pages|start|help|about|user_verify_status|admin_stats|admin_settings|admin_cmds|admin_dbclean|hin|mar|tel)$"),
+    group=1,
+)
 async def cb_handler(client: Client, query: CallbackQuery):
     if query.data == "close_data":
         await safe_delete(query.message)
@@ -612,7 +650,6 @@ async def cb_handler(client: Client, query: CallbackQuery):
         if "#" not in query.data:
             return await query.answer("Invalid button data.", show_alert=True)
         ident, file_id = query.data.split("#", 1)
-        settings = await get_settings(query.message.chat.id)
 
         try:
             target_user = query.message.reply_to_message.from_user.id
@@ -623,7 +660,7 @@ async def cb_handler(client: Client, query: CallbackQuery):
             if query.from_user.id != target_user:
                 return await query.answer("This is not your movie choice. Submit your own request!", show_alert=True)
 
-        await deliver_file(client, query, file_id, ident, settings)
+        await deliver_file(client, query, file_id, ident)
 
     elif query.data in LANGUAGE_ALERTS:
         await query.answer(LANGUAGE_ALERTS[query.data], show_alert=True)
@@ -689,40 +726,7 @@ async def cb_handler(client: Client, query: CallbackQuery):
             text, markup = await _build_report()
         else:
             await query.answer("Fetching stats...")
-            today = ist_now().date()
-            (
-                total_users, banned_users, today_users, bot_status,
-                total_chats, disabled_chats, today_chats,
-                files, files_size, db_stats,
-            ) = await asyncio.gather(
-                db.total_users_count(),
-                db.col.count_documents({'ban_status.is_banned': True}),
-                db.daily_users_count(today),
-                db.get_bot_status(),
-                db.total_chat_count(),
-                db.grp.count_documents({'chat_status.is_disabled': True}),
-                db.daily_chats_count(today),
-                Media.collection.count_documents({}),
-                get_total_files_size(),
-                db.get_db_stats(),
-            )
-            disk_used = db_stats['total_size']
-            free = max(0, 536870912 - disk_used)
-            text = script.STATUS_TXT.format(
-                files=files,
-                files_size=get_size(files_size),
-                users=total_users,
-                banned=banned_users,
-                today_users=today_users,
-                active_users=bot_status['daily_active_users'],
-                chats=total_chats,
-                disabled=disabled_chats,
-                today_chats=today_chats,
-                data_size=get_size(db_stats['data_size']),
-                index_size=get_size(db_stats['index_size']),
-                disk_used=get_size(disk_used),
-                free_size=get_size(free),
-            )
+            text = await build_live_stats_text(force_refresh=True)
             markup = InlineKeyboardMarkup([
                 [InlineKeyboardButton('🔄 Refresh', callback_data='admin_stats'), InlineKeyboardButton('🏠 Admin Home', callback_data='start')],
                 [InlineKeyboardButton('🔐 Close', callback_data='close_data')],
@@ -740,13 +744,13 @@ async def cb_handler(client: Client, query: CallbackQuery):
             await query.answer()
 
 
-async def advantage_spell_chok(msg):
+async def advantage_spell_chok(msg, is_user_admin: bool = False):
     movielist = await get_spell_suggestions(msg.text)
     if not movielist:
         try:
-            err = await msg.reply("No records matching spelling alternatives found.")
-            asyncio.create_task(safe_delete(msg, DELETE_DELAY))
-            asyncio.create_task(safe_delete(err, 8))
+            err = await msg.reply("No records matching spelling permutations found.")
+            if get_bot_setting('AUTO_DELETE', False):
+                asyncio.create_task(safe_delete(err, 8))
         except SlowmodeWait:
             pass
         return
@@ -762,7 +766,9 @@ async def advantage_spell_chok(msg):
             "I couldn't locate exact matches.\nDid you intend one of the following?",
             reply_markup=InlineKeyboardMarkup(btn),
         )
-        asyncio.create_task(safe_delete(msg, DELETE_DELAY))
-        asyncio.create_task(safe_delete(spell_msg, DELETE_DELAY))
+        if get_bot_setting('AUTO_DELETE', False):
+            asyncio.create_task(safe_delete(spell_msg, _gm_delay()))
+            if not is_user_admin and get_bot_setting('GROUP_AUTO_CLEAN', True):
+                asyncio.create_task(safe_delete(msg, _gm_delay()))
     except SlowmodeWait:
         pass

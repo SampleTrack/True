@@ -5,25 +5,31 @@ import logging
 import os
 import random
 import re
+import time
 
 from pyrogram import Client, enums, filters
-from pyrogram.errors import ChatAdminRequired, FloodWait, PeerIdInvalid, UserIsBlocked
+from pyrogram.errors import BadRequest, ChatAdminRequired, FloodWait, PeerIdInvalid, UserIsBlocked
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from Script import script
-from database.ia_filterdb import Media, get_file_details, invalidate_media_cache, unpack_new_file_id
+from database.ia_filterdb import (
+    Media,
+    delete_file_by_id,
+    get_file_details,
+    invalidate_media_cache,
+    unpack_new_file_id,
+)
 from database.users_chats_db import db
 from info import (
     ADMINS,
     AUTH_CHANNEL,
-    BATCH_FILE_CAPTION,
     CHANNELS,
-    CUSTOM_FILE_CAPTION,
     HOW_TO_VERIFY,
     IS_VERIFY,
     LOG_CHANNEL,
     PICS,
     PROTECT_CONTENT,
+    UPDATE_CHANNEL,
 )
 from utils import (
     TTLCache,
@@ -31,7 +37,9 @@ from utils import (
     build_home_screen,
     check_token,
     check_verification,
+    format_media_caption,
     get_bot_setting,
+    get_force_sub_link,
     get_size,
     get_token,
     get_verify_status,
@@ -44,6 +52,36 @@ from utils import (
 logger = logging.getLogger(__name__)
 
 BATCH_FILES = TTLCache(maxsize=100, ttl=3600)
+
+
+@Client.on_message(filters.command(["help", "about"]) & filters.incoming)
+async def help_about_cmd(client, message):
+    if not message.from_user or is_maintenance_active(message.from_user.id):
+        return
+    cmd = message.command[0].lower()
+    text = (
+        script.HELP_TXT.format(message.from_user.mention, temp.U_NAME)
+        if cmd == "help"
+        else script.ABOUT_TXT.format(temp.B_NAME)
+    )
+    btn = InlineKeyboardMarkup([[InlineKeyboardButton('🏠 Home', callback_data='start'), InlineKeyboardButton('🔐 Close', callback_data='close_data')]])
+    await message.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=btn, disable_web_page_preview=True)
+
+
+@Client.on_message(filters.command("ping") & filters.incoming)
+async def ping_cmd(client, message):
+    t0 = time.monotonic()
+    msg = await message.reply_text("⚡ Checking ping...")
+    ms = int((time.monotonic() - t0) * 1000)
+    uptime_s = int(max(0.0, time.monotonic() - temp.STARTED_AT))
+    h, rem = divmod(uptime_s, 3600)
+    m, s = divmod(rem, 60)
+    await msg.edit_text(
+        f"🏓 <b>Pong!</b> <code>{ms} ms</code>\n"
+        f"⏱ <b>Uptime:</b> <code>{h}h {m}m {s}s</code>\n"
+        f"⚡ <b>Version:</b> <code>v6.0</code>",
+        parse_mode=enums.ParseMode.HTML,
+    )
 
 
 @Client.on_message(filters.command("start") & filters.incoming)
@@ -71,11 +109,19 @@ async def start(client, message):
 
     data = message.command[1]
 
+    if data in ["subscribe", "error", "okay", "help"]:
+        caption, reply_markup = build_home_screen(message.from_user)
+        await message.reply_photo(
+            photo=random.choice(PICS),
+            caption=caption,
+            reply_markup=reply_markup,
+            parse_mode=enums.ParseMode.HTML,
+        )
+        return
+
     if AUTH_CHANNEL and not await is_subscribed(client, message):
         try:
-            channel_id = int(AUTH_CHANNEL) if str(AUTH_CHANNEL).replace("-", "").isdigit() else AUTH_CHANNEL
-            invite_link_obj = await client.create_chat_invite_link(channel_id)
-            invite_link = invite_link_obj.invite_link
+            invite_link = await get_force_sub_link(client)
         except ChatAdminRequired:
             logger.error("❌ CRITICAL: Bot must be Admin in the ForceSub channel!")
             return
@@ -111,168 +157,47 @@ async def start(client, message):
                 pass
         return
 
-    if data in ["subscribe", "error", "okay", "help"]:
-        caption, reply_markup = build_home_screen(message.from_user)
-        await message.reply_photo(
-            photo=random.choice(PICS),
-            caption=caption,
-            reply_markup=reply_markup,
-            parse_mode=enums.ParseMode.HTML,
-        )
-        return
-
     if "_" in data:
         pre, file_id = data.split('_', 1)
     else:
         pre, file_id = "", data
 
     prefix = data.split("-", 1)[0]
+    live_protect = (pre in ('filep', 'checksubp')) or bool(get_bot_setting('PROTECT_CONTENT', PROTECT_CONTENT))
 
-    if prefix == "BATCH":
-        sts = await message.reply("Please wait")
-        batch_id = data.split("-", 1)[1]
-        msgs = BATCH_FILES.get(batch_id)
-        if not msgs:
-            file = await client.download_media(batch_id)
-            if not file:
-                await sts.edit("FAILED")
-                return await client.send_message(LOG_CHANNEL, "UNABLE TO DOWNLOAD BATCH FILE.")
-            try:
-                with open(file, 'r', encoding='utf-8') as file_data:
-                    msgs = json.loads(file_data.read())
-            except Exception:
-                await sts.edit("FAILED")
-                return await client.send_message(LOG_CHANNEL, "UNABLE TO OPEN FILE.")
-            finally:
-                if os.path.exists(file):
-                    os.remove(file)
-            BATCH_FILES[batch_id] = msgs
-
-        for msg in msgs:
-            title = msg.get("title")
-            size = get_size(int(msg.get("size", 0)))
-            f_caption = msg.get("caption", "")
-            if BATCH_FILE_CAPTION:
-                try:
-                    f_caption = BATCH_FILE_CAPTION.format(
-                        file_name='' if title is None else title,
-                        file_size='' if size is None else size,
-                        file_caption='' if f_caption is None else f_caption,
-                    )
-                except Exception as e:
-                    logger.exception(e)
-            if f_caption is None:
-                f_caption = f"{title}"
-            try:
-                await client.send_cached_media(
-                    chat_id=message.from_user.id,
-                    file_id=msg.get("file_id"),
-                    caption=f_caption,
-                    protect_content=msg.get('protect', False),
-                )
-            except FloodWait as e:
-                await asyncio.sleep(e.value)
-                logger.warning(f"Floodwait of {e.value} sec.")
-                await client.send_cached_media(
-                    chat_id=message.from_user.id,
-                    file_id=msg.get("file_id"),
-                    caption=f_caption,
-                    protect_content=msg.get('protect', False),
-                )
-            except Exception as e:
-                logger.warning(e, exc_info=True)
-                continue
-            await asyncio.sleep(1)
-        await sts.delete()
-        return
-
-    elif prefix == "DSTORE":
-        sts = await message.reply("Please wait")
-        b_string = data.split("-", 1)[1]
-        try:
-            decoded = (base64.urlsafe_b64decode(b_string + "=" * (-len(b_string) % 4))).decode("ascii")
-            parts = decoded.split("_", 3)
-            if len(parts) == 4:
-                f_msg_id, l_msg_id, f_chat_id, protect = parts
-            elif len(parts) == 3:
-                f_msg_id, l_msg_id, f_chat_id = parts
-                protect = "/pbatch" if get_bot_setting('PROTECT_CONTENT', PROTECT_CONTENT) else "batch"
-            else:
-                raise ValueError("Invalid DSTORE payload")
-            f_msg_id_int, l_msg_id_int, f_chat_id_int = int(f_msg_id), int(l_msg_id), int(f_chat_id)
-        except Exception as e:
-            logger.warning(f"Invalid DSTORE link: {e}")
-            return await sts.edit("Invalid or corrupted link.")
-
-        is_protected = protect == "/pbatch"
-        async for msg in client.iter_messages(f_chat_id_int, l_msg_id_int, f_msg_id_int):
-            if msg.media:
-                media = getattr(msg, msg.media.value, None)
-                if BATCH_FILE_CAPTION and media:
-                    try:
-                        f_caption = BATCH_FILE_CAPTION.format(
-                            file_name=getattr(media, 'file_name', ''),
-                            file_size=get_size(getattr(media, 'file_size', 0)),
-                            file_caption=getattr(msg, 'caption', ''),
-                        )
-                    except Exception as e:
-                        logger.exception(e)
-                        f_caption = getattr(msg, 'caption', '')
-                else:
-                    file_name = getattr(media, 'file_name', '') if media else ''
-                    f_caption = getattr(msg, 'caption', file_name)
-                try:
-                    await msg.copy(message.from_user.id, caption=f_caption, protect_content=is_protected)
-                except FloodWait as e:
-                    await asyncio.sleep(e.value)
-                    await msg.copy(message.from_user.id, caption=f_caption, protect_content=is_protected)
-                except Exception as e:
-                    logger.exception(e)
-                    continue
-            elif msg.empty:
-                continue
-            else:
-                try:
-                    await msg.copy(message.from_user.id, protect_content=is_protected)
-                except FloodWait as e:
-                    await asyncio.sleep(e.value)
-                    await msg.copy(message.from_user.id, protect_content=is_protected)
-                except Exception as e:
-                    logger.exception(e)
-                    continue
-            await asyncio.sleep(1)
-        return await sts.delete()
-
-    elif prefix == "verify":
+    if prefix == "verify":
         parts = data.split("-", 3)
-        protect_flag = bool(get_bot_setting('PROTECT_CONTENT', PROTECT_CONTENT))
         if len(parts) < 4:
             return await message.reply_text(
                 text="<b>Invalid or Expired Link!</b>",
-                protect_content=protect_flag,
+                protect_content=live_protect,
+                parse_mode=enums.ParseMode.HTML,
             )
         _, userid, token, fileid = parts
         if str(message.from_user.id) != str(userid):
             return await message.reply_text(
                 text="<b>Invalid or Expired Link!</b>",
-                protect_content=protect_flag,
+                protect_content=live_protect,
+                parse_mode=enums.ParseMode.HTML,
             )
         is_valid = await check_token(client, message.from_user, token)
         if is_valid:
             buttons = []
             if fileid:
                 buttons.append([InlineKeyboardButton("📂 Get Your File", url=f"https://t.me/{temp.U_NAME}?start=file_{fileid}")])
-            buttons.append([InlineKeyboardButton("Other Bots", url='https://t.me/BraveBots/6')])
+            buttons.append([InlineKeyboardButton("📢 Updates Channel", url=UPDATE_CHANNEL)])
             await message.reply_text(
                 text=script.VERIFY_SUC.format(a=message.from_user.mention),
-                protect_content=protect_flag,
+                protect_content=live_protect,
                 reply_markup=InlineKeyboardMarkup(buttons),
+                parse_mode=enums.ParseMode.HTML,
             )
             await verify_user(client, message.from_user, token)
             return
         return await message.reply_text(
             text="<b>Invalid or Expired Link!</b>",
-            protect_content=protect_flag,
+            protect_content=live_protect,
+            parse_mode=enums.ParseMode.HTML,
         )
 
     if get_bot_setting('IS_VERIFY', IS_VERIFY) and not await check_verification(client, message.from_user):
@@ -290,7 +215,7 @@ async def start(client, message):
             await client.send_message(
                 chat_id=message.from_user.id,
                 text=script.VERIFY_MSG.format(a=message.from_user.mention),
-                protect_content=(pre in ('checksubp', 'filep')),
+                protect_content=live_protect,
                 disable_web_page_preview=True,
                 parse_mode=enums.ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(btn),
@@ -298,6 +223,102 @@ async def start(client, message):
         except (UserIsBlocked, PeerIdInvalid):
             await message.reply("Please start me in private chat first to verify your account.")
         return
+
+    if prefix == "BATCH":
+        sts = await message.reply("Please wait...")
+        batch_id = data.split("-", 1)[1]
+        msgs = BATCH_FILES.get(batch_id)
+        if not msgs:
+            file = await client.download_media(batch_id)
+            if not file:
+                await sts.edit("FAILED")
+                return await client.send_message(LOG_CHANNEL, "UNABLE TO DOWNLOAD BATCH FILE.") if LOG_CHANNEL else None
+            try:
+                with open(file, 'r', encoding='utf-8') as file_data:
+                    msgs = json.loads(file_data.read())
+            except Exception:
+                await sts.edit("FAILED")
+                return await client.send_message(LOG_CHANNEL, "UNABLE TO OPEN FILE.") if LOG_CHANNEL else None
+            finally:
+                if os.path.exists(file):
+                    os.remove(file)
+            BATCH_FILES[batch_id] = msgs
+
+        for msg in msgs:
+            title = msg.get("title")
+            size = get_size(int(msg.get("size", 0)))
+            f_caption = format_media_caption(title, size, msg.get("caption", ""), is_batch=True)
+            msg_protect = bool(msg.get('protect', False)) or live_protect
+            try:
+                await client.send_cached_media(
+                    chat_id=message.from_user.id,
+                    file_id=msg.get("file_id"),
+                    caption=f_caption,
+                    protect_content=msg_protect,
+                    parse_mode=enums.ParseMode.HTML,
+                )
+            except FloodWait as e:
+                await asyncio.sleep(e.value)
+                await client.send_cached_media(
+                    chat_id=message.from_user.id,
+                    file_id=msg.get("file_id"),
+                    caption=f_caption,
+                    protect_content=msg_protect,
+                    parse_mode=enums.ParseMode.HTML,
+                )
+            except Exception as e:
+                logger.warning(e, exc_info=True)
+                continue
+            await asyncio.sleep(1)
+        await sts.delete()
+        return
+
+    elif prefix == "DSTORE":
+        sts = await message.reply("Please wait...")
+        b_string = data.split("-", 1)[1]
+        try:
+            decoded = (base64.urlsafe_b64decode(b_string + "=" * (-len(b_string) % 4))).decode("ascii")
+            parts = decoded.split("_", 3)
+            if len(parts) == 4:
+                f_msg_id, l_msg_id, f_chat_id, protect = parts
+            elif len(parts) == 3:
+                f_msg_id, l_msg_id, f_chat_id = parts
+                protect = "/pbatch" if live_protect else "batch"
+            else:
+                raise ValueError("Invalid DSTORE payload")
+            f_msg_id_int, l_msg_id_int, f_chat_id_int = int(f_msg_id), int(l_msg_id), int(f_chat_id)
+        except Exception as e:
+            logger.warning(f"Invalid DSTORE link: {e}")
+            return await sts.edit("Invalid or corrupted link.")
+
+        is_protected = (protect == "/pbatch") or live_protect
+        async for msg in client.iter_messages(f_chat_id_int, l_msg_id_int, f_msg_id_int):
+            if msg.media:
+                media = getattr(msg, msg.media.value, None)
+                file_name = getattr(media, 'file_name', '') if media else ''
+                file_size = get_size(getattr(media, 'file_size', 0)) if media else ''
+                f_caption = format_media_caption(file_name, file_size, getattr(msg, 'caption', ''), is_batch=True)
+                try:
+                    await msg.copy(message.from_user.id, caption=f_caption, protect_content=is_protected, parse_mode=enums.ParseMode.HTML)
+                except FloodWait as e:
+                    await asyncio.sleep(e.value)
+                    await msg.copy(message.from_user.id, caption=f_caption, protect_content=is_protected, parse_mode=enums.ParseMode.HTML)
+                except Exception as e:
+                    logger.exception(e)
+                    continue
+            elif msg.empty:
+                continue
+            else:
+                try:
+                    await msg.copy(message.from_user.id, protect_content=is_protected)
+                except FloodWait as e:
+                    await asyncio.sleep(e.value)
+                    await msg.copy(message.from_user.id, protect_content=is_protected)
+                except Exception as e:
+                    logger.exception(e)
+                    continue
+            await asyncio.sleep(1)
+        return await sts.delete()
 
     files_ = await get_file_details(file_id)
     if not files_:
@@ -307,51 +328,38 @@ async def start(client, message):
             msg = await client.send_cached_media(
                 chat_id=message.from_user.id,
                 file_id=decoded_file_id,
-                protect_content=(pre == 'filep'),
+                protect_content=(pre == 'filep') or live_protect,
             )
             media = getattr(msg, msg.media.value, None) if msg.media else None
             if media:
                 title = getattr(media, 'file_name', 'File')
                 size = get_size(getattr(media, 'file_size', 0))
-                f_caption = f"<code>{title}</code>"
-                if CUSTOM_FILE_CAPTION:
-                    try:
-                        f_caption = CUSTOM_FILE_CAPTION.format(
-                            file_name='' if title is None else title,
-                            file_size='' if size is None else size,
-                            file_caption='',
-                        )
-                    except Exception:
-                        return
-                await msg.edit_caption(f_caption)
+                f_caption = format_media_caption(title, size, f"<code>{title}</code>")
+                await msg.edit_caption(f_caption, parse_mode=enums.ParseMode.HTML)
             return
         except (UserIsBlocked, PeerIdInvalid):
             return await message.reply("Please start me in private chat first to receive files.")
         except Exception:
-            return await message.reply('No such file exist.')
+            return await message.reply('No such file exists.')
 
     files = files_[0]
     title = files.file_name
     size = get_size(files.file_size)
-    f_caption = files.caption
-    if CUSTOM_FILE_CAPTION:
-        try:
-            f_caption = CUSTOM_FILE_CAPTION.format(
-                file_name='' if title is None else title,
-                file_size='' if size is None else size,
-                file_caption='' if f_caption is None else f_caption,
-            )
-        except Exception as e:
-            logger.exception(e)
-    if f_caption is None:
-        f_caption = f"{files.file_name}"
+    f_caption = format_media_caption(title, size, files.caption)
     try:
         await client.send_cached_media(
             chat_id=message.from_user.id,
             file_id=file_id,
             caption=f_caption,
-            protect_content=(pre == 'filep'),
+            protect_content=live_protect,
+            parse_mode=enums.ParseMode.HTML,
         )
+    except BadRequest as e:
+        err_up = str(e).upper()
+        if "FILE_ID_INVALID" in err_up or "MEDIA_EMPTY" in err_up:
+            await delete_file_by_id(file_id)
+            return await message.reply("This file is no longer available and was removed from the index.")
+        logger.warning(f"Failed sending file {file_id}: {e}")
     except (UserIsBlocked, PeerIdInvalid):
         await message.reply("Please start me in private chat first to receive files.")
 
@@ -365,15 +373,14 @@ async def verification(client, message):
     expire_date = verify_status.get("date", "N/A")
     expire_time = verify_status.get("time", "N/A")
 
-    if await check_verification(client, user):
-        text = "Status: Verified ☑\n\n"
-        text += f"Expire Date: {expire_date}\n"
-        text += f"Expire Time: {expire_time}\n"
+    if not get_bot_setting('IS_VERIFY', IS_VERIFY):
+        text = "<b>🔐 Verification:</b> Currently <code>OFF</code> (free access)."
+    elif await check_verification(client, user):
+        text = f"Status: Verified ☑\n\nExpire Date: {expire_date}\nExpire Time: {expire_time}\n"
     else:
-        text = "Status: Not Verified ❌\n"
-        text += f"Expired on: {expire_date} {expire_time}"
+        text = f"Status: Not Verified ❌\nExpired on: {expire_date} {expire_time}"
 
-    await message.reply_text(text)
+    await message.reply_text(text, parse_mode=enums.ParseMode.HTML)
 
 
 @Client.on_message(filters.command('channel') & filters.user(ADMINS))
@@ -446,7 +453,7 @@ async def delete(bot, message):
         await msg.edit('This is not supported file format')
         return
 
-    file_id, _ = unpack_new_file_id(media.file_id)
+    file_id = unpack_new_file_id(media.file_id)
 
     result = await Media.collection.delete_one({'_id': file_id})
     if result.deleted_count:

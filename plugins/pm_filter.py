@@ -2,13 +2,12 @@ import asyncio
 import html
 import logging
 import math
-import re
 
 from pyrogram import Client, enums, filters
-from pyrogram.errors import MessageNotModified, PeerIdInvalid, UserIsBlocked
+from pyrogram.errors import BadRequest, MessageNotModified, PeerIdInvalid, UserIsBlocked
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from database.ia_filterdb import get_file_details, get_search_results
+from database.ia_filterdb import delete_file_by_id, get_file_details, get_search_results
 from database.users_chats_db import db
 from info import (
     ADMINS,
@@ -31,6 +30,7 @@ from utils import (
     get_token,
     is_maintenance_active,
     is_subscribed,
+    normalize_search_query,
     safe_delete,
     temp,
 )
@@ -41,7 +41,6 @@ logger.setLevel(logging.ERROR)
 PM_BUTTONS = TTLCache(maxsize=1000, ttl=900)
 PM_SPELL_CHECK = TTLCache(maxsize=1000, ttl=900)
 
-LINK_RE = re.compile(r"(https?://|t\.me/|telegram\.me/|telegram\.dog/|www\.)\S+", re.IGNORECASE)
 IGNORE_TEXTS = {"hi", "hello", "ok", "hmm", "thanks", "thank you", "good morning", "good night", "yes", "no", "lol"}
 
 
@@ -85,16 +84,16 @@ async def pm_filter_handler(client, message):
     text = message.text.strip()
     text_lower = text.lower()
 
-    if len(text) < 3 or text_lower.startswith(("/", "!", ".", ",")):
+    if len(text) < 3 or text_lower.startswith(("!", ".", ",")):
         return
 
-    if text_lower in IGNORE_TEXTS:
+    if text_lower in IGNORE_TEXTS or len(text) > 300:
         return
 
-    if LINK_RE.search(text) or len(text) > 300:
+    if "http://" in text_lower or "https://" in text_lower or "t.me/" in text_lower or "telegram.me/" in text_lower:
         return
 
-    search = " ".join(re.sub(r'[^a-zA-Z0-9 ]', ' ', text_lower).split())
+    search = normalize_search_query(text_lower)
     if not search:
         return
 
@@ -143,7 +142,7 @@ async def execute_pm_filter(client, message, search, spoll_string=None):
 
 @Client.on_callback_query(filters.regex(r"^pmnext"))
 async def pm_next_page(bot, query):
-    if not get_bot_setting('PM_FILTER_ON', PM_FILTER_ON):
+    if not get_bot_setting('PM_FILTER_ON', PM_FILTER_ON) and query.from_user.id not in ADMINS:
         return await query.answer("PM Filter is currently disabled.", show_alert=True)
 
     parts = query.data.split("_")
@@ -222,7 +221,8 @@ async def pm_file_delivery(client, query):
             parse_mode=enums.ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup(btn),
         )
-        asyncio.create_task(safe_delete(verify_msg, _pm_delay()))
+        if get_bot_setting('AUTO_DELETE', False):
+            asyncio.create_task(safe_delete(verify_msg, _pm_delay()))
         return await query.answer("Verification required! Complete check inside PM.", show_alert=True)
 
     safe_title = html.escape(str(title))
@@ -232,15 +232,16 @@ async def pm_file_delivery(client, query):
             file_send = await client.send_cached_media(
                 chat_id=FILE_CHANNEL,
                 file_id=file_id,
-                caption=f"<b>File Name:</b> <code>{safe_title}</code>\n<b>Size:</b> {size}",
+                caption=f"<b>File Name:</b> <code>{safe_title}</code>\n<b>Size:</b> {size}"[:1024],
                 protect_content=protect,
+                parse_mode=enums.ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton("Update Channel", url=UPDATE_CHANNEL)],
                     [InlineKeyboardButton('Hindi', 'pm_hin'), InlineKeyboardButton('Marathi', 'pm_mar'), InlineKeyboardButton('Telugu', 'pm_tel')],
                 ]),
             )
             info_msg = await query.message.reply_text(
-                f"<b>✅ File Processed Successfully!</b>\n\n<b>Title:</b> {safe_title}\n<b>Size:</b> {size}",
+                f"<b>✅ File Processed Successfully!</b>\n\n<b>Title:</b> <code>{safe_title}</code>\n<b>Size:</b> {size}",
                 parse_mode=enums.ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton('📥 Download Link 📥', url=file_send.link)],
@@ -248,22 +249,30 @@ async def pm_file_delivery(client, query):
                 ]),
             )
             await query.answer('File delivered successfully!')
-            asyncio.create_task(safe_delete(info_msg, _pm_delay()))
-            asyncio.create_task(safe_delete(file_send, _pm_delay()))
+            if get_bot_setting('AUTO_DELETE', False):
+                asyncio.create_task(safe_delete(info_msg, _pm_delay()))
+                asyncio.create_task(safe_delete(file_send, _pm_delay()))
         else:
             await client.send_cached_media(
                 chat_id=user_id,
                 file_id=file_id,
-                caption=f"<b>File Name:</b> <code>{safe_title}</code>\n<b>Size:</b> {size}",
+                caption=f"<b>File Name:</b> <code>{safe_title}</code>\n<b>Size:</b> {size}"[:1024],
                 protect_content=protect,
                 parse_mode=enums.ParseMode.HTML,
             )
             await query.answer('File delivered successfully!')
+    except BadRequest as e:
+        err_up = str(e).upper()
+        if "FILE_ID_INVALID" in err_up or "MEDIA_EMPTY" in err_up:
+            await delete_file_by_id(file_id)
+            return await query.answer("File is unavailable and removed from index.", show_alert=True)
+        logger.exception(e)
+        await query.answer(url=f"https://t.me/{temp.U_NAME}?start=pm_{file_id}")
     except (UserIsBlocked, PeerIdInvalid):
         await query.answer('Please unblock the bot to route media transfers.', show_alert=True)
     except Exception as e:
         logger.exception(e)
-        await query.answer("Delivery failure. Attempting manual start routine...", url=f"https://t.me/{temp.U_NAME}?start=pm_{file_id}")
+        await query.answer(url=f"https://t.me/{temp.U_NAME}?start=pm_{file_id}")
 
 
 @Client.on_callback_query(filters.regex(r"^pmspolling"))
@@ -327,4 +336,5 @@ async def pm_spell_check_handler(client, msg):
         reply_to_message_id=msg.id,
     )
     PM_SPELL_CHECK[reply_msg.id] = movielist
-    asyncio.create_task(safe_delete(reply_msg, _pm_delay()))
+    if get_bot_setting('AUTO_DELETE', False):
+        asyncio.create_task(safe_delete(reply_msg, _pm_delay()))

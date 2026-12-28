@@ -1,16 +1,17 @@
 import asyncio
 import time
 
-from pyrogram import Client, filters
-from pyrogram.errors import FloodWait, MessageNotModified
+from pyrogram import Client, enums, filters
+from pyrogram.errors import FloodWait, InputUserDeactivated, MessageNotModified, PeerIdInvalid, UserIsBlocked
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from database.users_chats_db import db
 from info import ADMINS
-from utils import temp
+from utils import STATS_CACHE, temp
 
 lock = asyncio.Lock()
 MAX_FLOOD_RETRIES = 3
+BROADCAST_CONCURRENCY = 12
 
 
 @Client.on_callback_query(filters.regex(r'^broadcast_cancel') & filters.user(ADMINS))
@@ -30,13 +31,13 @@ async def broadcast_cancel(bot, query):
 
 async def _safe_edit(message, text, reply_markup=None):
     try:
-        await message.edit(text, reply_markup=reply_markup)
+        await message.edit(text, parse_mode=enums.ParseMode.HTML, reply_markup=reply_markup)
     except MessageNotModified:
         pass
     except FloodWait as e:
         await asyncio.sleep(e.value)
         try:
-            await message.edit(text, reply_markup=reply_markup)
+            await message.edit(text, parse_mode=enums.ParseMode.HTML, reply_markup=reply_markup)
         except Exception:
             pass
     except Exception:
@@ -52,50 +53,67 @@ async def users_broadcast(bot, message):
     b_msg = message.reply_to_message
     b_sts = await message.reply_text(text='Broadcasting your message to users...')
     start_time = time.time()
-    done, failed, success = 0, 0, 0
-    time_taken = "0s"
+    stats = {"done": 0, "success": 0, "blocked": 0, "deleted": 0, "failed": 0}
+    sem = asyncio.Semaphore(BROADCAST_CONCURRENCY)
+    btn = [[InlineKeyboardButton('CANCEL', callback_data='broadcast_cancel#users')]]
+
+    async def _send_one(uid: int):
+        if temp.USERS_CANCEL:
+            return
+        async with sem:
+            if temp.USERS_CANCEL:
+                return
+            sts = await broadcast_messages(uid, b_msg, pin)
+            if sts == "Success":
+                stats["success"] += 1
+            elif sts == "Blocked":
+                stats["blocked"] += 1
+            elif sts == "Deleted":
+                stats["deleted"] += 1
+                await db.delete_user(uid)
+            else:
+                stats["failed"] += 1
+            stats["done"] += 1
 
     async with lock:
         temp.USERS_CANCEL = False
         users = await db.get_all_users()
         total_users = await db.total_users_count()
         try:
+            batch = []
             async for user in users:
-                time_taken = get_readable_time(time.time() - start_time)
                 if temp.USERS_CANCEL:
-                    await _safe_edit(
-                        b_sts,
-                        f"Users broadcast cancelled!\nCompleted in {time_taken}\n\n"
-                        f"Total Users: <code>{total_users}</code>\n"
-                        f"Completed: <code>{done} / {total_users}</code>\n"
-                        f"Success: <code>{success}</code>\nFailed: <code>{failed}</code>",
-                    )
-                    return
-
-                sts = await broadcast_messages(int(user['id']), b_msg, pin)
-                if sts == 'Success':
-                    success += 1
-                else:
-                    failed += 1
-                done += 1
-
-                if done % 20 == 0:
-                    btn = [[InlineKeyboardButton('CANCEL', callback_data='broadcast_cancel#users')]]
+                    break
+                uid = user.get('id')
+                if not isinstance(uid, int):
+                    continue
+                batch.append(_send_one(uid))
+                if len(batch) >= 50:
+                    await asyncio.gather(*batch)
+                    batch.clear()
                     await _safe_edit(
                         b_sts,
                         f"Users broadcast in progress...\n\n"
-                        f"Total Users: <code>{total_users}</code>\n"
-                        f"Completed: <code>{done} / {total_users}</code>\n"
-                        f"Success: <code>{success}</code>\nFailed: <code>{failed}</code>",
+                        f"Total Users: <code>{total_users:,}</code>\n"
+                        f"Completed: <code>{stats['done']:,} / {total_users:,}</code>\n"
+                        f"Success: <code>{stats['success']:,}</code> | Blocked: <code>{stats['blocked']:,}</code>\n"
+                        f"Deleted (Pruned): <code>{stats['deleted']:,}</code> | Failed: <code>{stats['failed']:,}</code>",
                         reply_markup=InlineKeyboardMarkup(btn),
                     )
+            if batch and not temp.USERS_CANCEL:
+                await asyncio.gather(*batch)
 
+            if stats["deleted"] > 0:
+                STATS_CACHE.clear()
+            time_taken = get_readable_time(time.time() - start_time)
+            header = "Users broadcast cancelled!" if temp.USERS_CANCEL else "Users broadcast completed."
             await _safe_edit(
                 b_sts,
-                f"Users broadcast completed.\nCompleted in {time_taken}\n\n"
-                f"Total Users: <code>{total_users}</code>\n"
-                f"Completed: <code>{done} / {total_users}</code>\n"
-                f"Success: <code>{success}</code>\nFailed: <code>{failed}</code>",
+                f"<b>{header}</b>\nCompleted in <code>{time_taken}</code>\n\n"
+                f"Total Users: <code>{total_users:,}</code>\n"
+                f"Completed: <code>{stats['done']:,} / {total_users:,}</code>\n"
+                f"Success: <code>{stats['success']:,}</code> | Blocked: <code>{stats['blocked']:,}</code>\n"
+                f"Deleted (Pruned): <code>{stats['deleted']:,}</code> | Failed: <code>{stats['failed']:,}</code>",
             )
         finally:
             temp.USERS_CANCEL = False
@@ -110,50 +128,58 @@ async def groups_broadcast(bot, message):
     b_msg = message.reply_to_message
     b_sts = await message.reply_text(text='Broadcasting your message to groups...')
     start_time = time.time()
-    done, failed, success = 0, 0, 0
-    time_taken = "0s"
+    stats = {"done": 0, "success": 0, "failed": 0}
+    sem = asyncio.Semaphore(BROADCAST_CONCURRENCY)
+    btn = [[InlineKeyboardButton('CANCEL', callback_data='broadcast_cancel#groups')]]
+
+    async def _send_group(cid: int):
+        if temp.GROUPS_CANCEL:
+            return
+        async with sem:
+            if temp.GROUPS_CANCEL:
+                return
+            sts = await groups_broadcast_messages(cid, b_msg, pin)
+            if sts == "Success":
+                stats["success"] += 1
+            else:
+                stats["failed"] += 1
+            stats["done"] += 1
 
     async with lock:
         temp.GROUPS_CANCEL = False
         chats = await db.get_all_chats()
         total_chats = await db.total_chat_count()
         try:
+            batch = []
             async for chat in chats:
-                time_taken = get_readable_time(time.time() - start_time)
                 if temp.GROUPS_CANCEL:
-                    await _safe_edit(
-                        b_sts,
-                        f"Groups broadcast cancelled!\nCompleted in {time_taken}\n\n"
-                        f"Total Groups: <code>{total_chats}</code>\n"
-                        f"Completed: <code>{done} / {total_chats}</code>\n"
-                        f"Success: <code>{success}</code>\nFailed: <code>{failed}</code>",
-                    )
-                    return
-
-                sts = await groups_broadcast_messages(int(chat['id']), b_msg, pin)
-                if sts == 'Success':
-                    success += 1
-                else:
-                    failed += 1
-                done += 1
-
-                if done % 20 == 0:
-                    btn = [[InlineKeyboardButton('CANCEL', callback_data='broadcast_cancel#groups')]]
+                    break
+                cid = chat.get('id')
+                if not isinstance(cid, int):
+                    continue
+                batch.append(_send_group(cid))
+                if len(batch) >= 30:
+                    await asyncio.gather(*batch)
+                    batch.clear()
                     await _safe_edit(
                         b_sts,
                         f"Groups broadcast in progress...\n\n"
-                        f"Total Groups: <code>{total_chats}</code>\n"
-                        f"Completed: <code>{done} / {total_chats}</code>\n"
-                        f"Success: <code>{success}</code>\nFailed: <code>{failed}</code>",
+                        f"Total Groups: <code>{total_chats:,}</code>\n"
+                        f"Completed: <code>{stats['done']:,} / {total_chats:,}</code>\n"
+                        f"Success: <code>{stats['success']:,}</code> | Failed: <code>{stats['failed']:,}</code>",
                         reply_markup=InlineKeyboardMarkup(btn),
                     )
+            if batch and not temp.GROUPS_CANCEL:
+                await asyncio.gather(*batch)
 
+            time_taken = get_readable_time(time.time() - start_time)
+            header = "Groups broadcast cancelled!" if temp.GROUPS_CANCEL else "Groups broadcast completed."
             await _safe_edit(
                 b_sts,
-                f"Groups broadcast completed.\nCompleted in {time_taken}\n\n"
-                f"Total Groups: <code>{total_chats}</code>\n"
-                f"Completed: <code>{done} / {total_chats}</code>\n"
-                f"Success: <code>{success}</code>\nFailed: <code>{failed}</code>",
+                f"<b>{header}</b>\nCompleted in <code>{time_taken}</code>\n\n"
+                f"Total Groups: <code>{total_chats:,}</code>\n"
+                f"Completed: <code>{stats['done']:,} / {total_chats:,}</code>\n"
+                f"Success: <code>{stats['success']:,}</code> | Failed: <code>{stats['failed']:,}</code>",
             )
         finally:
             temp.GROUPS_CANCEL = False
@@ -168,6 +194,10 @@ async def broadcast_messages(user_id, message, pin):
             return "Success"
         except FloodWait as e:
             await asyncio.sleep(e.value)
+        except InputUserDeactivated:
+            return "Deleted"
+        except (UserIsBlocked, PeerIdInvalid):
+            return "Blocked"
         except Exception:
             return "Error"
     return "Error"

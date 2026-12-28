@@ -144,6 +144,7 @@ python bot.py
 | `/logs` | Get the bot log file |
 | `/delete` | Delete a file from the database (reply to file) |
 | `/dbclean` | Inspect size breakdown and clean corrupt/duplicate/<100MB/audio media & corrupt users/groups |
+| `/cleangroup` | Delete group messages from 1 (or replied message) to latest |
 
 ---
 

@@ -32,6 +32,7 @@ Use the admin controls below to view live stats, bot settings, database cleanup,
 • <code>/delete</code> — Delete a replied file from DB
 • <code>/users</code> / <code>/chats</code> — Export saved users or chats
 • <code>/invite &lt;id&gt;</code> / <code>/leave &lt;id&gt;</code> — Manage group access
+• <code>/cleangroup</code> — Delete group messages (1 → Latest)
 • <code>/logs</code> — Download bot log file"""
 
     FORCE_SUB_TEXT = (

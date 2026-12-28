@@ -439,7 +439,7 @@ def build_home_screen(user):
             InlineKeyboardButton('😊 About', callback_data='about'),
         ],
         [
-            InlineKeyboardButton('🔐 Verification Status', callback_data='user_verify_status'),
+            InlineKeyboardButton('🔐 Verify Status', callback_data='user_verify_status'),
             InlineKeyboardButton('📢 Updates', url=UPDATE_CHANNEL),
         ],
         [InlineKeyboardButton('💬 Support', url=SUPPORT_CHAT)],

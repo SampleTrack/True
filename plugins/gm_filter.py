@@ -6,7 +6,7 @@ import re
 
 from pyrogram import Client, enums, filters
 from pyrogram.enums import ChatMemberStatus
-from pyrogram.errors import MessageNotModified, PeerIdInvalid, UserIsBlocked
+from pyrogram.errors import FloodWait, MessageNotModified, PeerIdInvalid, SlowmodeWait, UserIsBlocked
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
 from Script import script
@@ -36,9 +36,12 @@ logger.setLevel(logging.ERROR)
 BUTTONS = TTLCache(maxsize=2000, ttl=900)
 SPELL_CHECK = TTLCache(maxsize=2000, ttl=900)
 USER_SPAM_CACHE = TTLCache(maxsize=5000, ttl=600)
+ADMIN_CACHE = TTLCache(maxsize=1000, ttl=300)
+CLEAN_GROUP_STOP = set()
 DELETE_DELAY = 600  # Auto-delete lifetime (10 minutes)
 
 LINK_RE = re.compile(r"(https?://|t\.me/|telegram\.me/|telegram\.dog/|www\.)\S+", re.IGNORECASE)
+MENTION_RE = re.compile(r"@[a-zA-Z0-9_]{3,}")
 IGNORE_TEXTS = {"hi", "hello", "ok", "hmm", "thanks", "thank you", "good morning", "good night", "yes", "no", "lol"}
 
 
@@ -167,7 +170,116 @@ async def deliver_file(client, query, file_id, ident, settings):
         await query.answer(url=f"https://t.me/{temp.U_NAME}?start={ident}_{file_id}")
 
 
-@Client.on_message(filters.group & filters.incoming)
+async def _run_group_purge(client: Client, chat_id: int, start_id: int, end_id: int, status_msg):
+    """Delete messages in batches of 100 from end_id down to start_id."""
+    CLEAN_GROUP_STOP.discard(chat_id)
+    deleted_total = 0
+    current_end = end_id
+    stop_markup = InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Stop", callback_data=f"cg_stop#{chat_id}")]])
+
+    while current_end >= start_id:
+        if chat_id in CLEAN_GROUP_STOP:
+            CLEAN_GROUP_STOP.discard(chat_id)
+            try:
+                await status_msg.edit_text(f"🛑 Cleanup stopped. Deleted ~<code>{deleted_total:,}</code> messages.", parse_mode=enums.ParseMode.HTML)
+                asyncio.create_task(safe_delete(status_msg, 5))
+            except Exception:
+                pass
+            return
+
+        batch_start = max(start_id, current_end - 99)
+        ids = [mid for mid in range(batch_start, current_end + 1) if mid != status_msg.id]
+        if ids:
+            try:
+                res = await client.delete_messages(chat_id, ids)
+                deleted_total += res if isinstance(res, int) else len(ids)
+            except FloodWait as e:
+                await asyncio.sleep(e.value)
+                continue
+            except Exception:
+                pass
+
+        current_end = batch_start - 1
+        if (end_id - current_end) % 500 == 0 and current_end >= start_id:
+            try:
+                await status_msg.edit_text(
+                    f"🧹 Cleaning group... (<code>{current_end:,}</code> remaining)",
+                    parse_mode=enums.ParseMode.HTML,
+                    reply_markup=stop_markup,
+                )
+            except Exception:
+                pass
+        await asyncio.sleep(0.2)
+
+    try:
+        await status_msg.edit_text(
+            f"✅ <b>Group cleaned!</b> Checked messages <code>{start_id:,}</code> → <code>{end_id:,}</code>.",
+            parse_mode=enums.ParseMode.HTML,
+        )
+        asyncio.create_task(safe_delete(status_msg, 5))
+    except Exception:
+        pass
+
+
+@Client.on_message(filters.command(["cleangroup", "purge"]) & filters.group)
+async def clean_group_command(client, message):
+    if not message.from_user or not await is_admin(client, message.chat.id, message.from_user.id):
+        return await safe_delete(message)
+
+    if message.reply_to_message:
+        start_id = message.reply_to_message.id
+        status_msg = await message.reply_text("🧹 Cleaning messages...", parse_mode=enums.ParseMode.HTML)
+        await _run_group_purge(client, message.chat.id, start_id, message.id, status_msg)
+        return
+
+    if len(message.command) > 1 and message.command[1].lower() == "all":
+        status_msg = await message.reply_text("🧹 Cleaning messages 1 → Latest...", parse_mode=enums.ParseMode.HTML)
+        await _run_group_purge(client, message.chat.id, 1, message.id, status_msg)
+        return
+
+    last_500 = max(1, message.id - 500)
+    btn = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🗑 Clean 1 → Latest (All)", callback_data=f"cg_run#1#{message.id}")],
+        [InlineKeyboardButton("🧹 Clean Last 500 Msgs", callback_data=f"cg_run#{last_500}#{message.id}")],
+        [InlineKeyboardButton("❌ Cancel", callback_data="cg_cancel")],
+    ])
+    await message.reply_text(
+        "<b>🧹 Clean Group Messages</b>\n\nChoose how many messages to delete (or reply to a message with <code>/cleangroup</code>):",
+        parse_mode=enums.ParseMode.HTML,
+        reply_markup=btn,
+    )
+    await safe_delete(message)
+
+
+@Client.on_callback_query(filters.regex(r"^cg_"))
+async def clean_group_callback(client, query):
+    if not query.from_user or not await is_admin(client, query.message.chat.id, query.from_user.id):
+        return await query.answer("Admins only!", show_alert=True)
+
+    if query.data == "cg_cancel":
+        await safe_delete(query.message)
+        return await query.answer("Cancelled.")
+
+    if query.data.startswith("cg_stop#"):
+        chat_id = int(query.data.split("#", 1)[1])
+        CLEAN_GROUP_STOP.add(chat_id)
+        return await query.answer("Stopping cleanup...")
+
+    if query.data.startswith("cg_run#"):
+        parts = query.data.split("#")
+        if len(parts) != 3:
+            return await query.answer()
+        start_id, end_id = int(parts[1]), int(parts[2])
+        await query.answer("Cleaning started...")
+        await query.message.edit_text(
+            f"🧹 Cleaning messages <code>{start_id:,}</code> → <code>{end_id:,}</code>...",
+            parse_mode=enums.ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Stop", callback_data=f"cg_stop#{query.message.chat.id}")]]),
+        )
+        await _run_group_purge(client, query.message.chat.id, start_id, end_id, query.message)
+
+
+@Client.on_message(filters.group & filters.incoming & ~filters.command(["cleangroup", "purge"]))
 async def give_filter(client, message):
     if not message.from_user:
         return
@@ -176,16 +288,29 @@ async def give_filter(client, message):
 
     asyncio.create_task(db.track_user_activity(user_id, message.from_user.first_name or "User"))
 
-    if not message.text:
-        return
-
-    text = message.text.strip()
-    text_lower = text.lower()
-
     is_user_admin = await is_admin(client, chat_id, user_id)
+
     if not is_user_admin:
-        # Block spammy external links and excessive repeats without deleting normal media/chat
-        if LINK_RE.search(text) or len(text) > 300:
+        if message.service:
+            return
+        # Delete non-text media/stickers/forwards from non-admins immediately
+        if not message.text or message.forward_date or message.forward_from_chat:
+            return await safe_delete(message)
+
+        text = message.text.strip()
+        text_lower = text.lower()
+
+        # Block links, @mentions, unwanted commands, gibberish/short/long spam, and greetings
+        if (
+            LINK_RE.search(text)
+            or MENTION_RE.search(text)
+            or len(text) < 3
+            or len(text) > 300
+            or text_lower.startswith(("!", ".", ","))
+            or (text_lower.startswith("/") and not text_lower.startswith("/start"))
+            or text_lower in IGNORE_TEXTS
+            or not re.search(r'[a-zA-Z0-9]', text)
+        ):
             return await safe_delete(message)
 
         cache_key = (chat_id, user_id)
@@ -198,11 +323,14 @@ async def give_filter(client, message):
         else:
             USER_SPAM_CACHE[cache_key] = (text_lower, 1)
 
-    if len(text_lower) < 3 or text_lower.startswith(("/", "!", ".", ",")):
-        return
-
-    if text_lower in IGNORE_TEXTS:
-        return
+        # Clean all non-admin old messages after DELETE_DELAY (admins & owners are exempt)
+        asyncio.create_task(safe_delete(message, DELETE_DELAY))
+    else:
+        if not message.text:
+            return
+        text_lower = message.text.strip().lower()
+        if len(text_lower) < 3 or text_lower.startswith(("/", "!", ".", ",")) or text_lower in IGNORE_TEXTS:
+            return
 
     search = " ".join(re.sub(r'[^a-zA-Z0-9 ]', ' ', text_lower).split())
     if not search:

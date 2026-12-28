@@ -76,18 +76,55 @@ class Media(Document):
         collection_name = COLLECTION_NAME
 
 
+_GENERIC_NAME_RE = re.compile(
+    r'^(video|document|doc|file|audio|voice|untitled|vid|img|aud|pxl|dji|mov|clip|record|screen[ _-]?recording)[ _\-0-9]*(\.[a-z0-9]{1,5})?$',
+    re.IGNORECASE,
+)
+
+
+def is_valid_media_record(file_name: str, file_size, file_type) -> bool:
+    """Return False if file metadata is corrupt or unsearchable."""
+    if not file_size or file_size <= 0:
+        return False
+    if file_type not in ('document', 'video', 'audio'):
+        return False
+    if not file_name or len(file_name) < 3 or file_name in ('Unknown', 'None'):
+        return False
+    if not re.search(r'[a-zA-Z]', file_name):
+        return False
+    if _GENERIC_NAME_RE.match(file_name):
+        return False
+    return True
+
+
 async def save_file(media):
-    """Save file in database"""
+    """Save file in database, rejecting corrupt, unsearchable, and duplicate files."""
+    if not getattr(media, 'file_id', None):
+        return False, 2
+
+    raw_name = media.file_name or (media.caption[:100] if media.caption else None) or ""
+    file_name = re.sub(r"(_|\-|\.|\+)", " ", str(raw_name)).strip()
+    file_size = getattr(media, 'file_size', 0)
+    file_type = getattr(media, 'file_type', None)
+
+    if not is_valid_media_record(file_name, file_size, file_type):
+        logger.warning(f"Skipped corrupt/unsearchable media: name={file_name!r}, size={file_size}, type={file_type}")
+        return False, 2
+
     file_id, file_ref = unpack_new_file_id(media.file_id)
-    raw_name = media.file_name or (media.caption[:100] if media.caption else None) or "Unknown"
-    file_name = re.sub(r"(_|\-|\.|\+)", " ", str(raw_name)).strip() or "Unknown"
+
+    # Prevent duplicate (file_name, file_size) entries even with a different file_id
+    if await Media.collection.find_one({'file_name': file_name, 'file_size': file_size}, {'_id': 1}):
+        logger.warning(f'{raw_name} is already saved in database (duplicate name+size)')
+        return False, 0
+
     try:
         file = Media(
             file_id=file_id,
             file_ref=file_ref,
             file_name=file_name,
-            file_size=media.file_size,
-            file_type=media.file_type,
+            file_size=file_size,
+            file_type=file_type,
             mime_type=media.mime_type,
             caption=media.caption.html if media.caption else None,
         )

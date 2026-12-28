@@ -139,7 +139,6 @@ async def answer(bot, query):
             pass
         return
 
-    effective_cache = 0 if (not get_bot_setting('INLINE_PUBLIC', True) or AUTH_USERS or AUTH_CHANNEL) else CACHE_TIME
     if '|' in query.query:
         string, file_type = query.query.split('|', maxsplit=1)
         string = string.strip()
@@ -162,6 +161,7 @@ async def answer(bot, query):
             pass
         return
 
+    effective_cache = 0 if (not string or not get_bot_setting('INLINE_PUBLIC', True) or AUTH_USERS or AUTH_CHANNEL) else CACHE_TIME
     offset = int(query.offset) if query.offset and query.offset.isdigit() else 0
     reply_markup = get_reply_markup(query=string)
     files, next_offset, total = await get_search_results(
@@ -219,6 +219,7 @@ async def answer(bot, query):
                 )
             )
 
+    logger.info(f"Inline query={string!r} offset={offset} total={total} results={len(results)}")
     if results:
         switch_pm_text = f"{emoji.FILE_FOLDER} Results - {total}"
         if string:
@@ -232,5 +233,5 @@ async def answer(bot, query):
 
 
 def get_reply_markup(query):
-    buttons = [[InlineKeyboardButton('Search again', switch_inline_query_current_chat=query)]]
+    buttons = [[InlineKeyboardButton('Search again', switch_inline_query_current_chat=query or " ")]]
     return InlineKeyboardMarkup(buttons)

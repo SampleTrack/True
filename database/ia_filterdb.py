@@ -174,8 +174,46 @@ async def get_file_details(query):
     return res
 
 
+async def _count_duplicates_streaming(col) -> int:
+    """Count extra duplicate (file_name, file_size) docs without MongoDB $group RAM limits."""
+    seen = set()
+    extra = 0
+    cursor = col.find({}, {'_id': 0, 'file_name': 1, 'file_size': 1}).batch_size(2000)
+    async for doc in cursor:
+        key = hash((doc.get('file_name'), doc.get('file_size')))
+        if key in seen:
+            extra += 1
+        else:
+            seen.add(key)
+    return extra
+
+
+async def _find_duplicate_ids_streaming(col, limit: int = 0):
+    """Find extra duplicate _ids (or sample dicts) by streaming projected fields."""
+    seen = {}
+    dup_ids = []
+    sample_counts = {}
+    cursor = col.find({}, {'file_name': 1, 'file_size': 1}).batch_size(2000)
+    async for doc in cursor:
+        name = doc.get('file_name')
+        size = doc.get('file_size')
+        key = hash((name, size))
+        if key in seen:
+            dup_ids.append(doc['_id'])
+            if limit and len(sample_counts) < limit:
+                sample_counts[key] = (name, size, sample_counts.get(key, (name, size, 1))[2] + 1)
+        else:
+            seen[key] = doc['_id']
+    if limit:
+        return [
+            {'file_name': n, 'file_size': s or 0, 'file_type': f"x{c}"}
+            for n, s, c in list(sample_counts.values())[:limit]
+        ]
+    return dup_ids
+
+
 async def get_media_audit_stats():
-    """Return size-bucket breakdown and cleanup category counts via MongoDB aggregation."""
+    """Return size-bucket breakdown and cleanup category counts safely."""
     col = Media.collection
     pipeline = [
         {
@@ -206,24 +244,32 @@ async def get_media_audit_stats():
                     {'$match': {'file_type': 'audio'}},
                     {'$group': {'_id': None, 'count': {'$sum': 1}, 'size': {'$sum': {'$ifNull': ['$file_size', 0]}}}},
                 ],
-                'duplicates': [
-                    {'$group': {'_id': {'name': '$file_name', 'size': '$file_size'}, 'count': {'$sum': 1}}},
-                    {'$match': {'count': {'$gt': 1}}},
-                    {'$group': {'_id': None, 'extra': {'$sum': {'$subtract': ['$count', 1]}}}},
-                ],
                 'total': [
                     {'$group': {'_id': None, 'count': {'$sum': 1}, 'size': {'$sum': {'$ifNull': ['$file_size', 0]}}}},
                 ],
             }
         }
     ]
-    agg = await col.aggregate(pipeline).to_list(length=1)
+    agg = await col.aggregate(pipeline, allowDiskUse=True).to_list(length=1)
     data = agg[0] if agg else {}
+
+    # Count duplicates separately so large collections never blow $facet memory
+    try:
+        dup_agg = await col.aggregate(
+            [
+                {'$group': {'_id': {'name': '$file_name', 'size': '$file_size'}, 'count': {'$sum': 1}}},
+                {'$match': {'count': {'$gt': 1}}},
+                {'$group': {'_id': None, 'extra': {'$sum': {'$subtract': ['$count', 1]}}}},
+            ],
+            allowDiskUse=True,
+        ).to_list(length=1)
+        dup_count = (dup_agg or [{}])[0].get('extra', 0)
+    except Exception:
+        dup_count = await _count_duplicates_streaming(col)
 
     bucket_map = {item['_id']: item for item in data.get('buckets', [])}
     total_info = (data.get('total') or [{}])[0]
     audio_info = (data.get('audio') or [{}])[0]
-    dup_info = (data.get('duplicates') or [{}])[0]
 
     return {
         'total_count': total_info.get('count', 0),
@@ -241,7 +287,7 @@ async def get_media_audit_stats():
         'bad_name_count': (data.get('bad_name') or [{}])[0].get('count', 0),
         'audio_count': audio_info.get('count', 0),
         'audio_size': audio_info.get('size', 0),
-        'duplicate_count': dup_info.get('extra', 0),
+        'duplicate_count': dup_count,
     }
 
 
@@ -257,13 +303,16 @@ async def get_media_sample(category: str, limit: int = 200):
     elif category == 'audio':
         docs = await col.find({'file_type': 'audio'}, {'file_name': 1, 'file_size': 1, 'file_type': 1}).limit(limit).to_list(length=limit)
     elif category == 'duplicates':
-        pipeline = [
-            {'$group': {'_id': {'name': '$file_name', 'size': '$file_size'}, 'count': {'$sum': 1}}},
-            {'$match': {'count': {'$gt': 1}}},
-            {'$limit': limit},
-        ]
-        groups = await col.aggregate(pipeline).to_list(length=limit)
-        docs = [{'file_name': g['_id'].get('name'), 'file_size': g['_id'].get('size', 0), 'file_type': f"x{g['count']}"} for g in groups]
+        try:
+            pipeline = [
+                {'$group': {'_id': {'name': '$file_name', 'size': '$file_size'}, 'count': {'$sum': 1}}},
+                {'$match': {'count': {'$gt': 1}}},
+                {'$limit': limit},
+            ]
+            groups = await col.aggregate(pipeline, allowDiskUse=True).to_list(length=limit)
+            docs = [{'file_name': g['_id'].get('name'), 'file_size': g['_id'].get('size', 0), 'file_type': f"x{g['count']}"} for g in groups]
+        except Exception:
+            docs = await _find_duplicate_ids_streaming(col, limit=limit)
     else:
         docs = []
     return docs
@@ -286,20 +335,26 @@ async def delete_media_category(category: str) -> int:
         res = await col.delete_many({'file_type': 'audio'})
         deleted = res.deleted_count
     elif category == 'duplicates':
-        pipeline = [
-            {'$group': {'_id': {'name': '$file_name', 'size': '$file_size'}, 'ids': {'$push': '$_id'}, 'count': {'$sum': 1}}},
-            {'$match': {'count': {'$gt': 1}}},
-        ]
-        dup_ids = []
-        async for doc in col.aggregate(pipeline):
-            dup_ids.extend(doc['ids'][1:])
-            if len(dup_ids) >= 1000:
+        try:
+            pipeline = [
+                {'$group': {'_id': {'name': '$file_name', 'size': '$file_size'}, 'ids': {'$push': '$_id'}, 'count': {'$sum': 1}}},
+                {'$match': {'count': {'$gt': 1}}},
+            ]
+            dup_ids = []
+            async for doc in col.aggregate(pipeline, allowDiskUse=True):
+                dup_ids.extend(doc['ids'][1:])
+                if len(dup_ids) >= 1000:
+                    res = await col.delete_many({'_id': {'$in': dup_ids}})
+                    deleted += res.deleted_count
+                    dup_ids.clear()
+            if dup_ids:
                 res = await col.delete_many({'_id': {'$in': dup_ids}})
                 deleted += res.deleted_count
-                dup_ids.clear()
-        if dup_ids:
-            res = await col.delete_many({'_id': {'$in': dup_ids}})
-            deleted += res.deleted_count
+        except Exception:
+            dup_ids = await _find_duplicate_ids_streaming(col)
+            for i in range(0, len(dup_ids), 1000):
+                res = await col.delete_many({'_id': {'$in': dup_ids[i:i + 1000]}})
+                deleted += res.deleted_count
 
     if deleted > 0:
         invalidate_media_cache()

@@ -287,13 +287,13 @@ class Database:
             {'$group': {'_id': '$id', 'count': {'$sum': 1}}},
             {'$match': {'count': {'$gt': 1}}},
             {'$group': {'_id': None, 'extra': {'$sum': {'$subtract': ['$count', 1]}}}},
-        ]).to_list(length=1)
+        ], allowDiskUse=True).to_list(length=1)
         dup_groups_agg = await self.grp.aggregate([
             {'$match': {'id': {'$type': 'number'}}},
             {'$group': {'_id': '$id', 'count': {'$sum': 1}}},
             {'$match': {'count': {'$gt': 1}}},
             {'$group': {'_id': None, 'extra': {'$sum': {'$subtract': ['$count', 1]}}}},
-        ]).to_list(length=1)
+        ], allowDiskUse=True).to_list(length=1)
 
         return {
             'corrupt_users': corrupt_users,
@@ -332,7 +332,7 @@ class Database:
             {'$sort': {'last_active': -1, '_id': -1}},
             {'$group': {'_id': '$id', 'ids': {'$push': '$_id'}, 'count': {'$sum': 1}}},
             {'$match': {'count': {'$gt': 1}}},
-        ]):
+        ], allowDiskUse=True):
             res = await self.col.delete_many({'_id': {'$in': doc['ids'][1:]}})
             dup_u_deleted += res.deleted_count
 
@@ -342,7 +342,7 @@ class Database:
             {'$sort': {'settings': -1, '_id': -1}},
             {'$group': {'_id': '$id', 'ids': {'$push': '$_id'}, 'count': {'$sum': 1}}},
             {'$match': {'count': {'$gt': 1}}},
-        ]):
+        ], allowDiskUse=True):
             res = await self.grp.delete_many({'_id': {'$in': doc['ids'][1:]}})
             dup_g_deleted += res.deleted_count
 

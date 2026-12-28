@@ -48,7 +48,7 @@ async def save_group(bot, message):
                     script.LOG_TEXT_G.format(
                         a=message.chat.title,
                         b=message.chat.id,
-                        c=message.chat.username or "N/A",
+                        c=f"@{message.chat.username}" if message.chat.username else "N/A",
                         d=total_members,
                         e=total_chats,
                         f=daily_chats,

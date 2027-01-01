@@ -21,7 +21,7 @@ from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMa
 from Script import script
 from database.ia_filterdb import delete_file_by_id, get_file_details, get_search_results
 from database.users_chats_db import db
-from info import ADMINS, AUTH_CHANNEL, FILE_CHANNEL, FILE_FORWARD, HOW_TO_VERIFY, IS_VERIFY, UPDATE_CHANNEL
+from info import ADMINS, AUTH_CHANNEL, BOT_VERSION, FILE_CHANNEL, FILE_FORWARD, HOW_TO_VERIFY, IS_VERIFY, UPDATE_CHANNEL
 from plugins.dbclean import _build_report
 from utils import (
     LANGUAGE_ALERTS,
@@ -55,7 +55,7 @@ CLEAN_GROUP_STOP = set()
 _BYPASS_COMMANDS = [
     "start", "help", "about", "ping", "verification",
     "cleangroup", "purge", "purgegroup", "cleanpm", "purgepm",
-    "stats", "settings", "dbclean", "ban", "unban",
+    "stats", "settings", "dbclean", "noaudio", "ban", "unban",
     "disable", "enable", "invite", "leave", "users", "chats",
     "channel", "logs", "delete",
     "broadcast", "pinbroadcast", "grp_broadcast", "pin_grp_broadcast",
@@ -680,7 +680,7 @@ async def cb_handler(client: Client, query: CallbackQuery):
     elif query.data in ("help", "about"):
         text_map = {
             "help": script.HELP_TXT.format(query.from_user.mention, temp.U_NAME),
-            "about": script.ABOUT_TXT.format(temp.B_NAME),
+            "about": script.ABOUT_TXT.format(temp.B_NAME, BOT_VERSION),
         }
         buttons = [[InlineKeyboardButton('🏠 Home', callback_data='start'), InlineKeyboardButton('🔐 Close', callback_data='close_data')]]
         try:
@@ -719,7 +719,7 @@ async def cb_handler(client: Client, query: CallbackQuery):
             text = build_admin_settings_text()
             markup = build_admin_settings_markup()
         elif query.data == "admin_cmds":
-            text = script.ADMIN_CMDS_TXT
+            text = script.ADMIN_CMDS_TXT.format(version=BOT_VERSION)
             markup = InlineKeyboardMarkup(back_btns)
         elif query.data == "admin_dbclean":
             await query.answer("Scanning database...")

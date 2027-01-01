@@ -6,6 +6,7 @@ logging.getLogger().setLevel(logging.INFO)
 logging.getLogger("pyrogram").setLevel(logging.ERROR)
 
 import asyncio
+import html
 import time as _time
 from datetime import timedelta
 from typing import AsyncGenerator, Optional, Union
@@ -20,6 +21,7 @@ from info import (
     API_HASH,
     API_ID,
     BOT_TOKEN,
+    BOT_VERSION,
     CHANNELS,
     LOG_CHANNEL,
     LOG_STR,
@@ -29,7 +31,7 @@ from info import (
 from plugins import web_server
 from plugins.automation import start_automation_tasks, stop_automation_tasks
 from pyrogram.raw.all import layer
-from utils import close_http_session, get_bot_setting, refresh_bot_settings, temp
+from utils import close_http_session, get_bot_setting, get_deploy_info, refresh_bot_settings, temp
 
 
 class Bot(Client):
@@ -60,6 +62,7 @@ class Bot(Client):
         temp.U_NAME = me.username
         temp.B_NAME = me.first_name
         self.username = '@' + me.username
+        deploy = get_deploy_info()
         logging.info(f"{me.first_name} with for Pyrogram v{__version__} (Layer {layer}) started on {me.username}.")
         logging.info(LOG_STR)
         now = ist_now()
@@ -79,6 +82,10 @@ class Bot(Client):
                         username=temp.U_NAME,
                         date=formatted_date,
                         time=time_str,
+                        version=BOT_VERSION,
+                        repo=html.escape(deploy["repo"]),
+                        branch=html.escape(deploy["branch"]),
+                        commit=html.escape(deploy["commit"]),
                         files=files_cnt,
                         users=users_cnt,
                         chats=chats_cnt,

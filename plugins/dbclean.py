@@ -74,6 +74,7 @@ async def _build_report():
             InlineKeyboardButton("📄 Preview Bad Names", callback_data="dbclean#preview#bad_name"),
             InlineKeyboardButton("📄 Preview <100MB", callback_data="dbclean#preview#lt_100mb"),
         ],
+        [InlineKeyboardButton("🔇 Scan No-Audio Videos (50)", callback_data="noaudio#scan50#0")],
         [
             InlineKeyboardButton("🔄 Refresh", callback_data="dbclean#refresh#all"),
             InlineKeyboardButton("❌ Close", callback_data="dbclean#close#all"),

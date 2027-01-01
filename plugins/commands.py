@@ -23,6 +23,7 @@ from database.users_chats_db import db
 from info import (
     ADMINS,
     AUTH_CHANNEL,
+    BOT_VERSION,
     CHANNELS,
     HOW_TO_VERIFY,
     IS_VERIFY,
@@ -62,7 +63,7 @@ async def help_about_cmd(client, message):
     text = (
         script.HELP_TXT.format(message.from_user.mention, temp.U_NAME)
         if cmd == "help"
-        else script.ABOUT_TXT.format(temp.B_NAME)
+        else script.ABOUT_TXT.format(temp.B_NAME, BOT_VERSION)
     )
     btn = InlineKeyboardMarkup([[InlineKeyboardButton('🏠 Home', callback_data='start'), InlineKeyboardButton('🔐 Close', callback_data='close_data')]])
     await message.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=btn, disable_web_page_preview=True)
@@ -79,8 +80,28 @@ async def ping_cmd(client, message):
     await msg.edit_text(
         f"🏓 <b>Pong!</b> <code>{ms} ms</code>\n"
         f"⏱ <b>Uptime:</b> <code>{h}h {m}m {s}s</code>\n"
-        f"⚡ <b>Version:</b> <code>v6.0</code>",
+        f"⚡ <b>Version:</b> <code>v{BOT_VERSION}</code>",
         parse_mode=enums.ParseMode.HTML,
+    )
+
+
+async def _send_home_reply(message, caption, reply_markup):
+    try:
+        if PICS:
+            await message.reply_photo(
+                photo=random.choice(PICS),
+                caption=caption,
+                reply_markup=reply_markup,
+                parse_mode=enums.ParseMode.HTML,
+            )
+            return
+    except Exception:
+        pass
+    await message.reply_text(
+        caption,
+        reply_markup=reply_markup,
+        parse_mode=enums.ParseMode.HTML,
+        disable_web_page_preview=True,
     )
 
 
@@ -99,24 +120,14 @@ async def start(client, message):
 
     if len(message.command) != 2:
         caption, reply_markup = build_home_screen(message.from_user)
-        await message.reply_photo(
-            photo=random.choice(PICS),
-            caption=caption,
-            reply_markup=reply_markup,
-            parse_mode=enums.ParseMode.HTML,
-        )
+        await _send_home_reply(message, caption, reply_markup)
         return
 
     data = message.command[1]
 
     if data in ["subscribe", "error", "okay", "help"]:
         caption, reply_markup = build_home_screen(message.from_user)
-        await message.reply_photo(
-            photo=random.choice(PICS),
-            caption=caption,
-            reply_markup=reply_markup,
-            parse_mode=enums.ParseMode.HTML,
-        )
+        await _send_home_reply(message, caption, reply_markup)
         return
 
     if AUTH_CHANNEL and not await is_subscribed(client, message):

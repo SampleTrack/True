@@ -1,8 +1,11 @@
 import asyncio
+import html
 import logging
+import os
 import random
 import re
 import string
+import subprocess
 import time as _time
 from collections import OrderedDict
 from datetime import datetime, timedelta
@@ -20,6 +23,7 @@ from info import (
     ADMINS,
     AUTH_CHANNEL,
     BATCH_FILE_CAPTION,
+    BOT_VERSION,
     CHANNELS,
     CUSTOM_FILE_CAPTION,
     LOG_CHANNEL,
@@ -117,10 +121,74 @@ class temp(object):
     U_NAME = None
     B_NAME = None
     STARTED_AT = _time.monotonic()
+    DEPLOY_INFO = None
     USERS_CANCEL = False
     GROUPS_CANCEL = False
     VERIFY = TTLCache(maxsize=5000, ttl=12 * 3600)
     BOT_SETTINGS = dict(DEFAULT_BOT_SETTINGS)
+
+
+def _parse_repo_slug(remote_url: str) -> str:
+    url = (remote_url or "").strip()
+    if not url:
+        return ""
+    url = re.sub(r"\.git$", "", url)
+    m = re.search(r"github\.com[:/]([^/]+/[^/]+)$", url, re.IGNORECASE)
+    if m:
+        return m.group(1)
+    return url
+
+
+def get_deploy_info() -> dict:
+    """Return cached {repo, branch, commit} from Render env vars or local git."""
+    if temp.DEPLOY_INFO is not None:
+        return temp.DEPLOY_INFO
+
+    repo = os.environ.get("RENDER_GIT_REPO_SLUG", "").strip()
+    branch = os.environ.get("RENDER_GIT_BRANCH", "").strip()
+    commit = os.environ.get("RENDER_GIT_COMMIT", "").strip()
+
+    if not repo:
+        try:
+            raw_url = subprocess.check_output(
+                ["git", "config", "--get", "remote.origin.url"],
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+                text=True,
+            ).strip()
+            repo = _parse_repo_slug(raw_url)
+        except Exception:
+            pass
+
+    if not branch:
+        try:
+            branch = subprocess.check_output(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+                text=True,
+            ).strip()
+        except Exception:
+            pass
+
+    if not commit:
+        try:
+            commit = subprocess.check_output(
+                ["git", "rev-parse", "--short", "HEAD"],
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+                text=True,
+            ).strip()
+        except Exception:
+            pass
+
+    info = {
+        "repo": repo or "Unknown",
+        "branch": branch or "Unknown",
+        "commit": commit[:7] if commit else "Unknown",
+    }
+    temp.DEPLOY_INFO = info
+    return info
 
 
 def normalize_search_query(text: str) -> str:
@@ -504,7 +572,16 @@ async def build_live_stats_text(force_refresh: bool = False) -> str:
 def build_home_screen(user):
     """Return separate home text and inline buttons for admins vs normal users."""
     if user and user.id in ADMINS:
-        text = script.ADMIN_START_TXT.format(user.mention, temp.U_NAME, temp.B_NAME)
+        deploy = get_deploy_info()
+        text = script.ADMIN_START_TXT.format(
+            mention=user.mention,
+            username=temp.U_NAME,
+            bot_name=temp.B_NAME,
+            version=BOT_VERSION,
+            repo=html.escape(deploy["repo"]),
+            branch=html.escape(deploy["branch"]),
+            commit=html.escape(deploy["commit"]),
+        )
         buttons = [
             [
                 InlineKeyboardButton('📊 Bot Stats', callback_data='admin_stats'),
@@ -576,7 +653,7 @@ def build_admin_settings_text() -> str:
 
     inline_mode = "PUBLIC" if get_bot_setting('INLINE_PUBLIC', True) else "ADMIN ONLY"
     return (
-        "<b>⚙️ Bot Settings Panel (v6.0)</b>\n"
+        f"<b>⚙️ Bot Settings Panel (v{BOT_VERSION})</b>\n"
         "<i>Tap any button below to toggle ON / OFF (stored in CAPS in DB):</i>\n\n"
         f"• <b>IS_VERIFY:</b> <code>{_st('IS_VERIFY')}</code> | <b>PM_FILTER_ON:</b> <code>{_st('PM_FILTER_ON')}</code>\n"
         f"• <b>USE_CAPTION_FILTER:</b> <code>{_st('USE_CAPTION_FILTER')}</code> | <b>PROTECT_CONTENT:</b> <code>{_st('PROTECT_CONTENT')}</code>\n"

@@ -367,7 +367,7 @@ async def _run_pm_purge(client: Client, chat_id: int, start_id: int, end_id: int
                         hit_wall = True
                         break
                     await asyncio.sleep(0.05)
-                if hit_wall or True:
+                if hit_wall:
                     note = "Telegram restricts bots from deleting PM messages older than 48 hours."
                     logger.debug(f"/cleanpm stopped at {batch_start}: {e}")
                     break

@@ -2,10 +2,12 @@ class script(object):
     START_TXT = """𝙷𝙴𝙻𝙻𝙾 {},
 𝙼𝚈 𝙽𝙰𝙼𝙴 𝙸𝚂 <a href="https://t.me/{}">{}</a>, 𝙸 𝙲𝙰𝙽 𝙿𝚁𝙾𝚅𝙸𝙳𝙴 𝙼𝙾𝚅𝙸𝙴𝚂, 𝙹𝚄𝚂𝚃 𝙰𝙳𝙳 𝙼𝙴 𝚃𝙾 𝚈𝙾𝚄𝚁 𝙶𝚁𝙾𝚄𝙿 𝙰𝙽𝙳 𝙴𝙽𝙹𝙾𝚈 😍"""
 
-    ADMIN_START_TXT = """<b>👋 Welcome Admin, {}!</b>
+    ADMIN_START_TXT = """<b>👋 Welcome Admin, {mention}!</b>
 
-🤖 <b>Bot:</b> <a href="https://t.me/{}">{}</a>
-⚡ <b>Build:</b> <code>v6.0</code>
+🤖 <b>Bot:</b> <a href="https://t.me/{username}">{bot_name}</a>
+⚡ <b>Build:</b> <code>v{version}</code>
+📦 <b>Repo:</b> <code>{repo}</code> (<code>{branch}</code>)
+🔖 <b>Commit:</b> <code>{commit}</code>
 
 Use the admin controls below to view live stats, bot settings, database cleanup, and commands."""
 
@@ -18,14 +20,15 @@ Use the admin controls below to view live stats, bot settings, database cleanup,
 • <b>/ping</b> — Check bot latency and status."""
 
     ABOUT_TXT = """✯ <b>Bot Name:</b> {}
-✯ <b>Version:</b> <code>v6.0</code>
+✯ <b>Version:</b> <code>v{}</code>
 ✯ <b>Purpose:</b> Fast movie &amp; media search bot for groups, PM, and inline queries."""
 
-    ADMIN_CMDS_TXT = """<b>🛠 Admin Commands (v6.0)</b>
+    ADMIN_CMDS_TXT = """<b>🛠 Admin Commands (v{version})</b>
 
 • <code>/settings</code> — Live CAPS settings, intervals &amp; maintenance
 • <code>/stats</code> — Files, users, chats &amp; MongoDB storage
 • <code>/dbclean</code> — Size report, junk clean &amp; DB cleanup
+• <code>/noaudio [limit]</code> — Scan &amp; delete videos without audio
 • <code>/cleanpm</code> — Purge bot PM (up to 48h)
 • <code>/cleangroup</code> — Purge group (in-group or <code>/cleangroup &lt;id&gt;</code>)
 • <code>/addpromo</code> / <code>/listpromo</code> / <code>/delpromo</code> — Promos
@@ -139,7 +142,9 @@ Your verification is complete. You now have unlimited access for the next <b>12 
 🤖 <b>Bot:</b> {bot_name} (@{username})
 📅 <b>Date:</b> <code>{date}</code>
 ⏰ <b>Time:</b> <code>{time}</code> (<code>Asia/Kolkata</code>)
-⚡ <b>Build:</b> <code>v6.0</code>
+⚡ <b>Build:</b> <code>v{version}</code>
+📦 <b>Repo:</b> <code>{repo}</code> (<code>{branch}</code>)
+🔖 <b>Commit:</b> <code>{commit}</code>
 
 📊 <b>Live Counts:</b>
 • Files: <code>{files:,}</code>

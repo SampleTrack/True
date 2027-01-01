@@ -1,4 +1,4 @@
-# 🎬 True (v6.1.0) — Telegram File Search Bot
+# 🎬 True (v6.2.0) — Telegram File Search Bot
 
 A high-speed Telegram bot that indexes media files from channels and delivers them on demand — with ranked inline, group, and PM search, force-subscribe, restart-safe verification tokens, automated promotions, and MongoDB cleanup controls.
 
@@ -7,7 +7,8 @@ A high-speed Telegram bot that indexes media files from channels and delivers th
 ## ✨ Features
 
 - 🔍 **Ranked inline, group & PM search** (`AND` `$text` + `textScore` ranking, 0-sec latest inline query, and cached spell-check)
-- 📁 **Auto-indexing** of media from configured channels (automatically rejects corrupt/unsearchable & duplicate files)
+- 📁 **Strict auto & manual indexing (`/index`)** — accepts only Telegram/mobile-playable MP4/M4V videos with audio (rejects `.mkv`, `.mov`, `.webm`, non-videos, no-audio, corrupt, & duplicates)
+- 📩 **PM submission & approval** — admins can index shared files/channel links directly; non-admin submissions go to `LOG_CHANNEL` for admin approval with user notifications
 - ⚙️ **Live CAPS `/settings` panel** — toggle features, promo/notify intervals, maintenance mode, and group auto-clean without restart
 - 🔐 **Force-subscribe** gate with cached invite link generation
 - 🪙 **Restart-safe verification** — 12-hour tokens persisted across restarts

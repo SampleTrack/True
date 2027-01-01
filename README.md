@@ -1,6 +1,6 @@
-# 🎬 True (v6.5.0) — Telegram File Search Bot
+# 🎬 True (v6.5.1) — Telegram File Search Bot
 
-A high-speed Telegram bot that indexes media files from channels and delivers them on demand — with multi-stage ranked search, collapsible Quality/Language filters, instant inline results, force-subscribe, restart-safe verification tokens, automated promotions, unified group/channel moderation, and a zero-error purge suite.
+A high-speed Telegram bot that indexes media files from channels and delivers them on demand — with multi-stage ranked search, collapsible Quality/Language filters, instant inline results, force-subscribe, restart-safe verification tokens, automated promotions, unified group/channel moderation, and safe-mode chat purging.
 
 ---
 
@@ -13,7 +13,7 @@ A high-speed Telegram bot that indexes media files from channels and delivers th
 - 👥 **Unified Group & Channel Suite** — all moderation, lifecycle, info, and purge commands consolidated into `plugins/group/manager.py`
 - ⚙️ **Live CAPS `/settings` panel & `/admininfo`** — toggle features, intervals, maintenance mode, and inspect RAM, cache hit-rates, uptime, Atlas M0 disk usage, and deploy commit without restart
 - 🔐 **Force-subscribe & restart-safe verification** — cached invite link + 12-hour tokens persisted in MongoDB
-- 🧹 **Unified Purge Suite** — `/purge` (group), `/purgechat` (remote chat via PM), `/purgepm` (bot PM), and `/purgechannel` (in-channel or via PM)
+- 🧹 **Single Unified `/purge` Command** — Day 1 → Now live-preview confirmation, Safe Mode (preserves admins/owners & pinned messages), FloodWait protection, and real error reporting across PM, Groups, and Channels
 - 📊 **Accurate `/stats`, `/recent`, `/top` & daily reports** sent to `LOG_CHANNEL` at 23:59 IST
 - ⏳ **`FILE_CHANNEL`-only delivery & auto-delete** — indexed files are never sent in bot PM (always routed via `FILE_CHANNEL` with countdown notice and **Why Auto-Delete?** alert popup)
 - 🌐 **Aiohttp health server** (`/` and `/health`) — returns live version, repo, branch, commit, and uptime for Render
@@ -24,7 +24,7 @@ A high-speed Telegram bot that indexes media files from channels and delivers th
 
 ```text
 ├── bot.py                   # Entry point, web server, startup analytics & daily reports
-├── info.py                  # Env configuration & centralized BOT_VERSION ("6.5.0")
+├── info.py                  # Env configuration & centralized BOT_VERSION ("6.5.1")
 ├── Script.py                # Modern boxed HTML UI/UX templates
 ├── utils.py                 # TTLCache, query parser, filters, delivery guardrail, analytics & settings
 ├── requirements.txt         # Lean Python 3.13 / Render-safe dependencies
@@ -43,7 +43,7 @@ A high-speed Telegram bot that indexes media files from channels and delivers th
     │   ├── gm_filter.py     # Group auto-filter, spam guard, filter bar & hub callbacks
     │   └── pm_filter.py     # PM filter, shared fmenu#/fset# filter callbacks & delinfo popup
     ├── group/
-    │   └── manager.py       # All group/channel moderation & purge suite (/purge, /purgechat, /purgepm, /purgechannel)
+    │   └── manager.py       # All group/channel moderation & unified /purge safe-mode command
     ├── media/
     │   └── indexing.py      # Auto-index, /index, PM file/link submission & LOG_CHANNEL approval
     └── admin/
@@ -149,10 +149,7 @@ python bot.py
 | `/stats` | Show total files, sizes, users, chats & MongoDB Atlas storage |
 | `/admininfo` | Show RAM RSS, Python version, uptime, cache hit-rates, disk & deploy info |
 | `/index` | Manually index historical channel posts with strict criteria checks |
-| `/purge` | Auto-delete group messages from day 1 → now (or reply → now) where bot has Delete Messages rights |
-| `/purgechat <chat_id\|@user>` | Remotely purge any group/supergroup/channel from bot PM (day 1 → now) |
-| `/purgepm` | Purge bot PM messages from day 1 → now (up to Telegram's 48h PM limit) |
-| `/purgechannel [channel_id\|@user]` | Purge channel messages from day 1 → now (in channel or remotely via bot PM) |
+| `/purge [chat_id\|@user\|link]` | Unified Safe Purge (PM, Groups, Channels; Day 1 → Now with live confirm card, Safe Mode skipping admins/pinned, and exact error reporting) |
 | `/ban` / `/tban` / `/unban` | Group ban/unban (in PM: global bot DB ban/unban) |
 | `/mute` / `/tmute` / `/unmute` | Mute, temp-mute, or unmute a group member |
 | `/pin` / `/unpin` | Pin or unpin replied message in group |

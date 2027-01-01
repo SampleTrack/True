@@ -55,12 +55,9 @@ Hey {}, here is everything you can do:
 <b>📥 Indexing &amp; Cleanup</b>
 • <code>/index</code> — Index channel posts (with strict checks)
 • <code>/delete</code> — Delete replied file from DB
-• <code>/purgepm</code> — Purge bot PM (day 1 → now; 48h Telegram limit)
 
 <b>👥 Group &amp; Channel Suite (all in one)</b>
-• <code>/purge</code> — Group purge (day 1 → now, or reply → now)
-• <code>/purgechat &lt;chat_id&gt;</code> — Remote group/chat purge via bot PM
-• <code>/purgechannel [channel_id]</code> — Purge channel (in channel or via PM)
+• <code>/purge [chat_id]</code> — Unified Safe Purge (PM, Groups, Channels; Day 1 → Now, skips admin msgs)
 • <code>/ban</code> · <code>/tban</code> · <code>/unban</code> — Group ban (PM: bot DB ban)
 • <code>/mute</code> · <code>/tmute</code> · <code>/unmute</code> — Restrict or restore member
 • <code>/pin</code> · <code>/unpin</code> — Pin or unpin replied message

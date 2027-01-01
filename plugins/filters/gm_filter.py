@@ -48,7 +48,7 @@ USER_SPAM_CACHE = TTLCache(maxsize=5000, ttl=600)
 
 _BYPASS_COMMANDS = [
     "start", "help", "about", "ping", "id", "recent", "top", "request", "verification",
-    "purge", "purgechat", "purgepm", "purgechannel",
+    "purge",
     "stats", "admininfo", "settings", "index",
     "ban", "tban", "unban", "mute", "tmute", "unmute",
     "pin", "unpin", "inkick", "dkick", "instatus", "ginfo",

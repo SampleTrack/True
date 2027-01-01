@@ -2,7 +2,9 @@ import asyncio
 import html
 import logging
 import os
+import re
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 
 from pyrogram import Client, enums, filters
@@ -14,6 +16,7 @@ from pyrogram.errors import (
     MessageDeleteForbidden,
     MessageNotModified,
     MessageTooLong,
+    RPCError,
     UserAdminInvalid,
 )
 from pyrogram.types import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -23,6 +26,7 @@ from database.users_chats_db import db, ist_now
 from info import ADMINS, LOG_CHANNEL, SUPPORT_CHAT
 from utils import (
     STATS_CACHE,
+    TTLCache,
     admin_check,
     admin_filter,
     extract_time,
@@ -35,7 +39,13 @@ from utils import (
 logger = logging.getLogger(__name__)
 
 PURGE_STOP = set()
+ACTIVE_PURGES = set()
+PENDING_PURGES = TTLCache(maxsize=100, ttl=600)
 _MAX_FLOOD_RETRIES = 5
+_TG_CHAT_LINK_RE = re.compile(
+    r"^https?://(?:t\.me|telegram\.me|telegram\.dog)/(?:(c)/(\d+)|([a-zA-Z0-9_]{4,}))(?:/(\d+))?/?$",
+    re.IGNORECASE,
+)
 
 _USER_STATUS_MAP = {
     "recently": enums.UserStatus.RECENTLY,
@@ -69,152 +79,403 @@ async def _bot_can_delete(client: Client, chat_id: int) -> bool:
         return False
 
 
-async def _resolve_target_chat(client: Client, raw: str):
-    """Resolve numeric chat ID or @username into (chat_obj, None) or (None, error_str)."""
+def _parse_purge_arg(raw: str):
+    """Parse numeric ID, @username, or t.me link into (chat_ref, optional_msg_id)."""
     text = (raw or "").strip()
     if not text:
-        return None, "Please provide a chat ID or @username."
-    target = int(text) if text.lstrip("-").isdigit() else text
+        return None, None
+    m = _TG_CHAT_LINK_RE.match(text)
+    if m:
+        is_priv, priv_id, username, msg_id = m.groups()
+        chat_ref = int(f"-100{priv_id}") if (is_priv and priv_id) else username
+        return chat_ref, (int(msg_id) if msg_id else None)
+    if text.lstrip("-").isdigit():
+        return int(text), None
+    return text, None
+
+
+async def _resolve_target_chat(client: Client, raw: str):
+    """Resolve chat reference into (chat_obj, optional_msg_id, error_str)."""
+    chat_ref, link_msg_id = _parse_purge_arg(raw)
+    if chat_ref is None:
+        return None, None, "Please provide a chat ID, @username, or t.me link."
     try:
-        chat = await client.get_chat(target)
-        return chat, None
+        chat = await client.get_chat(chat_ref)
+        return chat, link_msg_id, None
     except Exception as e:
-        return None, str(e)
+        return None, None, str(e)
 
 
-async def _delete_ids_safe(client: Client, chat_id: int, ids: list):
-    """Delete one batch of message IDs safely. Returns (deleted_count, blocked, fatal_error)."""
+async def _fetch_group_admin_ids(client: Client, chat_id: int, chat_type) -> set:
+    """Collect real group admin & owner IDs (always excluding bot ID so bot clutter is cleanable)."""
+    admins = {uid for uid in ADMINS if isinstance(uid, int)}
+    if chat_type in (enums.ChatType.GROUP, enums.ChatType.SUPERGROUP):
+        try:
+            async for member in client.get_chat_members(chat_id, filter=enums.ChatMembersFilter.ADMINISTRATORS):
+                if member.user and not member.user.is_bot:
+                    admins.add(member.user.id)
+        except Exception as e:
+            logger.debug(f"Could not fetch group admins for {chat_id}: {e}")
+    admins.discard(temp.ME)
+    return admins
+
+
+def _msg_is_protected(
+    msg,
+    target_chat_id: int,
+    chat_type,
+    admin_ids: set,
+    pinned_id: int,
+    safe_mode: bool,
+    keep_msg_ids: set,
+) -> bool:
+    """Return True if a message must NOT be deleted."""
+    if msg.id in keep_msg_ids:
+        return True
+    if not safe_mode:
+        return False
+    if getattr(msg, "pinned", False) or (pinned_id and msg.id == pinned_id):
+        return True
+    if chat_type in (enums.ChatType.GROUP, enums.ChatType.SUPERGROUP):
+        if msg.from_user:
+            return msg.from_user.id in admin_ids
+        sender_chat = getattr(msg, "sender_chat", None)
+        return bool(sender_chat and sender_chat.id == target_chat_id)
+    if chat_type == enums.ChatType.PRIVATE:
+        return bool(msg.from_user and msg.from_user.id != temp.ME)
+    # Channels only have channel posts, so Safe Mode preserves pinned posts only.
+    return False
+
+
+def _utc_dt(dt):
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+async def _get_messages_safe(client: Client, chat_id: int, ids: list, status_msg=None, stop_markup=None):
+    """Fetch up to 200 messages safely, handling FloodWait cleanly. Returns (msgs_list, fatal_error)."""
+    for _ in range(_MAX_FLOOD_RETRIES):
+        try:
+            res = await client.get_messages(chat_id, ids)
+            if res is None:
+                return [], None
+            return (res if isinstance(res, list) else [res]), None
+        except FloodWait as e:
+            if status_msg and e.value >= 10:
+                try:
+                    await status_msg.edit_text(
+                        f"⏳ <b>Telegram Safe Pause</b>\nWaiting <code>{e.value}s</code> to avoid flood limits...",
+                        parse_mode=enums.ParseMode.HTML,
+                        reply_markup=stop_markup,
+                    )
+                except Exception:
+                    pass
+            await asyncio.sleep(min(e.value + 1, 300))
+        except (ChatAdminRequired, UserAdminInvalid) as e:
+            return [], f"Permission error while reading messages: {e}"
+        except RPCError as e:
+            return [], str(e)
+        except Exception as e:
+            return [], str(e)
+    return [], "Repeated Telegram FloodWait while reading messages."
+
+
+async def _delete_ids_safe(client: Client, chat_id: int, ids: list, status_msg=None, stop_markup=None):
+    """Actually delete verified IDs and return (deleted_count, need_split, error_text, fatal)."""
     for _ in range(_MAX_FLOOD_RETRIES):
         try:
             res = await client.delete_messages(chat_id=chat_id, message_ids=ids, revoke=True)
-            return (res if isinstance(res, int) else len(ids)), False, None
+            if isinstance(res, bool):
+                if res:
+                    return len(ids), False, None, False
+                return 0, True, "Telegram refused deleting some messages (protected or >48h limit).", False
+            if isinstance(res, int):
+                if res > 0:
+                    return min(res, len(ids)), False, None, False
+                return 0, True, "Telegram deleted 0 messages in batch (protected or >48h limit).", False
+            return len(ids), False, None, False
         except FloodWait as e:
+            if status_msg and e.value >= 10:
+                try:
+                    await status_msg.edit_text(
+                        f"⏳ <b>Telegram Safe Pause</b>\nWaiting <code>{e.value}s</code> to avoid flood limits...",
+                        parse_mode=enums.ParseMode.HTML,
+                        reply_markup=stop_markup,
+                    )
+                except Exception:
+                    pass
             await asyncio.sleep(min(e.value + 1, 300))
-        except (ChatAdminRequired, UserAdminInvalid):
-            return 0, False, "Bot lacks Delete Messages admin permission."
-        except MessageDeleteForbidden:
-            return 0, True, None
+        except (ChatAdminRequired, UserAdminInvalid) as e:
+            return 0, False, f"Missing Delete Messages permission: {e}", True
+        except MessageDeleteForbidden as e:
+            return 0, True, f"Telegram blocked deletion (protected or >48h old): {e}", False
+        except RPCError as e:
+            return 0, True, str(e), False
         except Exception as e:
-            logger.debug(f"delete_messages batch error in {chat_id}: {e}")
-            return 0, True, None
-    return 0, True, None
+            return 0, True, str(e), False
+    return 0, False, "Repeated Telegram FloodWait while deleting messages.", False
 
 
-async def _purge_messages(
+async def _collect_live_preview(
     client: Client,
     target_chat_id: int,
+    chat_type,
     start_id: int,
     end_id: int,
-    status_msg,
-    label: str = "Chat",
-    check_rights: bool = True,
-    stop_on_48h: bool = False,
-    auto_delete_status: bool = True,
+    admin_ids: set,
+    pinned_id: int,
+    keep_msg_ids: set,
 ):
-    """Delete messages newest->oldest from end_id down to start_id without unhandled errors."""
-    if check_rights and not await _bot_can_delete(client, target_chat_id):
+    """Scan up to the latest 600 IDs to show real live counts on the Confirm Card."""
+    sample_start = max(start_id, end_id - 599)
+    total_span = max(0, end_id - start_id + 1)
+    cutoff_48h = datetime.now(timezone.utc) - timedelta(hours=47, minutes=50)
+    is_global_seq = chat_type in (enums.ChatType.PRIVATE, enums.ChatType.GROUP)
+
+    found = 0
+    protected = 0
+    deletable = 0
+    older_48h = 0
+
+    cur_end = end_id
+    while cur_end >= sample_start:
+        cur_start = max(sample_start, cur_end - 199)
+        chunk_ids = list(range(cur_start, cur_end + 1))
+        msgs, err = await _get_messages_safe(client, target_chat_id, chunk_ids)
+        if err:
+            return {"error": err, "total_span": total_span}
+        for m in msgs:
+            if not m or getattr(m, "empty", False):
+                continue
+            if is_global_seq and getattr(getattr(m, "chat", None), "id", None) != target_chat_id:
+                continue
+            if m.id in keep_msg_ids:
+                continue
+            found += 1
+            m_dt = _utc_dt(getattr(m, "date", None))
+            if is_global_seq and m_dt and m_dt < cutoff_48h:
+                older_48h += 1
+            elif _msg_is_protected(m, target_chat_id, chat_type, admin_ids, pinned_id, True, keep_msg_ids):
+                protected += 1
+            else:
+                deletable += 1
+        cur_end = cur_start - 1
+
+    return {
+        "error": None,
+        "total_span": total_span,
+        "checked_span": max(0, end_id - sample_start + 1),
+        "exact": sample_start == start_id,
+        "found": found,
+        "protected": protected,
+        "deletable": deletable,
+        "older_48h": older_48h,
+    }
+
+
+async def _run_safe_purge(
+    client: Client,
+    job: dict,
+    safe_mode: bool,
+    status_msg,
+):
+    """Scan Day 1 -> Now newest->oldest in Safe Mode, actually deleting verified IDs or reporting real errors."""
+    target_chat_id = job["target_chat_id"]
+    chat_type = job["chat_type"]
+    label = job["label"]
+    start_id = job["start_id"]
+    end_id = job["end_id"]
+    admin_ids = job["admin_ids"]
+    pinned_id = job["pinned_id"]
+    same_chat = job["same_chat"]
+    is_global_seq = chat_type in (enums.ChatType.PRIVATE, enums.ChatType.GROUP)
+    mode_label = "🛡 Safe Purge" if safe_mode else "💥 Full Purge"
+
+    if chat_type != enums.ChatType.PRIVATE and not await _bot_can_delete(client, target_chat_id):
         try:
             await status_msg.edit_text(
-                f"❌ <b>Cannot purge {html.escape(label)}:</b> I need the <b>Delete Messages</b> admin permission!",
+                f"❌ <b>Purge Error ({html.escape(label)}):</b> Bot no longer has <b>Delete Messages</b> admin permission!",
                 parse_mode=enums.ParseMode.HTML,
             )
-            if auto_delete_status:
-                asyncio.create_task(safe_delete(status_msg, 8))
         except Exception:
             pass
         return
 
+    ACTIVE_PURGES.add(target_chat_id)
     PURGE_STOP.discard(target_chat_id)
+
+    keep_ids = {status_msg.id} if same_chat else set()
+    cutoff_48h = datetime.now(timezone.utc) - timedelta(hours=47, minutes=50)
+    total_span = max(1, end_id - start_id + 1)
+    scanned_ids = 0
+    found_total = 0
     deleted_total = 0
-    last_note = None
-    consec_blocked = 0
-    current_end = end_id
+    skipped_total = 0
+    older_48h_total = 0
+    failed_total = 0
+    last_error = None
+    stopped_by_user = False
+    consec_older_global = 0
     started_at = time.monotonic()
     last_ui_edit = started_at
-    stop_markup = InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Stop", callback_data=f"purge#stop#{target_chat_id}")]])
-    same_chat = bool(status_msg and getattr(status_msg, "chat", None) and status_msg.chat.id == target_chat_id)
+    stop_markup = InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Stop Purge", callback_data=f"purge#stop#{target_chat_id}")]])
 
-    while current_end >= start_id:
-        if target_chat_id in PURGE_STOP:
-            PURGE_STOP.discard(target_chat_id)
-            last_note = "Purge stopped by admin."
-            break
-
-        batch_start = max(start_id, current_end - 99)
-        ids = [mid for mid in range(batch_start, current_end + 1) if not (same_chat and mid == status_msg.id)]
-        if ids:
-            deleted, blocked, fatal = await _delete_ids_safe(client, target_chat_id, ids)
-            if fatal:
-                last_note = fatal
+    current_end = end_id
+    try:
+        while current_end >= start_id:
+            if target_chat_id in PURGE_STOP:
+                PURGE_STOP.discard(target_chat_id)
+                stopped_by_user = True
                 break
-            if blocked:
-                sub_deleted_total = 0
-                sub_fatal = None
-                for sub_end in range(current_end, batch_start - 1, -10):
-                    if target_chat_id in PURGE_STOP:
-                        break
-                    sub_ids = [
-                        mid for mid in range(max(batch_start, sub_end - 9), sub_end + 1)
-                        if not (same_chat and mid == status_msg.id)
-                    ]
-                    if not sub_ids:
-                        continue
-                    s_del, _, s_fatal = await _delete_ids_safe(client, target_chat_id, sub_ids)
-                    if s_fatal:
-                        sub_fatal = s_fatal
-                        break
-                    sub_deleted_total += s_del
-                    await asyncio.sleep(0.05)
-                if sub_fatal:
-                    last_note = sub_fatal
-                    break
-                if sub_deleted_total == 0:
-                    consec_blocked += 1
-                    if stop_on_48h and consec_blocked >= 2:
-                        last_note = "Telegram restricts bots from deleting PM messages older than 48 hours."
-                        break
-                    last_note = "Some protected or >48h-old messages could not be deleted (Telegram restriction)."
-                else:
-                    consec_blocked = 0
-                    deleted_total += sub_deleted_total
-            else:
-                consec_blocked = 0
-                deleted_total += deleted
 
-        current_end = batch_start - 1
-        now = time.monotonic()
-        if current_end >= start_id and (now - last_ui_edit) >= 4.0:
-            last_ui_edit = now
-            try:
-                await status_msg.edit_text(
-                    f"🧹 <b>Purging {html.escape(label)}...</b>\n"
-                    f"• Target: <code>{target_chat_id}</code>\n"
-                    f"• Deleted: <code>{deleted_total:,}</code>\n"
-                    f"• Remaining IDs: <code>{current_end:,}</code>",
-                    parse_mode=enums.ParseMode.HTML,
-                    reply_markup=stop_markup,
+            batch_start = max(start_id, current_end - 199)
+            chunk_ids = list(range(batch_start, current_end + 1))
+            msgs, read_err = await _get_messages_safe(
+                client, target_chat_id, chunk_ids, status_msg=status_msg, stop_markup=stop_markup
+            )
+            if read_err:
+                last_error = read_err
+                break
+
+            scanned_ids += len(chunk_ids)
+            to_delete = []
+            max_global_dt = None
+
+            for m in msgs:
+                if not m or getattr(m, "empty", False):
+                    continue
+                m_dt = _utc_dt(getattr(m, "date", None))
+                if m_dt and (max_global_dt is None or m_dt > max_global_dt):
+                    max_global_dt = m_dt
+
+                if is_global_seq and getattr(getattr(m, "chat", None), "id", None) != target_chat_id:
+                    continue
+                if m.id in keep_ids:
+                    continue
+
+                found_total += 1
+                if is_global_seq and m_dt and m_dt < cutoff_48h:
+                    older_48h_total += 1
+                    continue
+                if _msg_is_protected(m, target_chat_id, chat_type, admin_ids, pinned_id, safe_mode, keep_ids):
+                    skipped_total += 1
+                    continue
+                to_delete.append(m.id)
+
+            if is_global_seq and max_global_dt and max_global_dt < cutoff_48h:
+                consec_older_global += 1
+                if consec_older_global >= 2:
+                    last_error = "Reached Telegram's 48-hour deletion limit for PM/basic groups (older messages cannot be deleted by bots)."
+                    break
+            else:
+                consec_older_global = 0
+
+            # Actually delete verified IDs in safe sub-batches of <=100
+            fatal_err = None
+            for i in range(0, len(to_delete), 100):
+                if target_chat_id in PURGE_STOP:
+                    stopped_by_user = True
+                    break
+                del_batch = to_delete[i : i + 100]
+                del_cnt, need_split, err_txt, is_fatal = await _delete_ids_safe(
+                    client, target_chat_id, del_batch, status_msg=status_msg, stop_markup=stop_markup
                 )
-            except (MessageNotModified, FloodWait):
-                pass
-            except Exception:
-                pass
-        await asyncio.sleep(0.15)
+                if is_fatal:
+                    fatal_err = err_txt
+                    failed_total += len(del_batch)
+                    break
+                if need_split and len(del_batch) > 1:
+                    # Fallback to 10-ID sub-batches so 1 protected/48h message never blocks the other 99
+                    for j in range(0, len(del_batch), 10):
+                        sub = del_batch[j : j + 10]
+                        s_cnt, _, s_err, s_fatal = await _delete_ids_safe(
+                            client, target_chat_id, sub, status_msg=status_msg, stop_markup=stop_markup
+                        )
+                        if s_fatal:
+                            fatal_err = s_err
+                            failed_total += len(sub)
+                            break
+                        if s_cnt > 0:
+                            deleted_total += s_cnt
+                        else:
+                            failed_total += len(sub)
+                            if s_err:
+                                last_error = s_err
+                        await asyncio.sleep(0.08)
+                    if fatal_err:
+                        break
+                else:
+                    if del_cnt > 0:
+                        deleted_total += del_cnt
+                    else:
+                        failed_total += len(del_batch)
+                        if err_txt:
+                            last_error = err_txt
+                await asyncio.sleep(0.2)
+
+            if fatal_err:
+                last_error = fatal_err
+                break
+            if stopped_by_user:
+                PURGE_STOP.discard(target_chat_id)
+                break
+
+            current_end = batch_start - 1
+            now = time.monotonic()
+            if current_end >= start_id and (now - last_ui_edit) >= 3.5:
+                last_ui_edit = now
+                pct = min(99, int((scanned_ids / total_span) * 100))
+                try:
+                    await status_msg.edit_text(
+                        f"🧹 <b>{mode_label} Running ({pct}%)</b>\n"
+                        f"• <b>Target:</b> {html.escape(label)} (<code>{target_chat_id}</code>)\n"
+                        f"• <b>Actually Deleted:</b> <code>{deleted_total:,}</code>\n"
+                        f"• <b>Admin/Pinned Skipped:</b> <code>{skipped_total:,}</code>\n"
+                        f"• <b>Errors / Blocked:</b> <code>{failed_total + older_48h_total:,}</code>\n"
+                        f"• <b>Remaining IDs:</b> <code>{current_end:,}</code>",
+                        parse_mode=enums.ParseMode.HTML,
+                        reply_markup=stop_markup,
+                    )
+                except (MessageNotModified, FloodWait):
+                    pass
+                except Exception:
+                    pass
+            await asyncio.sleep(0.2)
+    finally:
+        ACTIVE_PURGES.discard(target_chat_id)
+        PURGE_STOP.discard(target_chat_id)
 
     elapsed = int(max(0.0, time.monotonic() - started_at))
-    header = "🛑 <b>Purge Stopped</b>" if last_note == "Purge stopped by admin." else "✅ <b>Purge Complete</b>"
-    summary = (
-        f"{header}\n"
-        f"• <b>Target:</b> {html.escape(label)} (<code>{target_chat_id}</code>)\n"
-        f"• <b>Deleted:</b> <code>{deleted_total:,}</code>\n"
-        f"• <b>Scanned IDs:</b> <code>{start_id:,}</code> → <code>{end_id:,}</code>\n"
-        f"• <b>Time:</b> <code>{elapsed}s</code>"
-    )
-    if last_note and last_note != "Purge stopped by admin.":
-        summary += f"\nℹ️ <i>{html.escape(last_note)}</i>"
+    if stopped_by_user:
+        header = f"🛑 {mode_label} Stopped"
+    elif last_error or failed_total > 0:
+        header = f"⚠️ {mode_label} Finished With Notices" if deleted_total > 0 else f"❌ {mode_label} Failed"
+    else:
+        header = f"✅ {mode_label} Complete"
+
+    lines = [
+        f"<b>┏━━〔 {header} 〕━━┓</b>",
+        f"• <b>Target:</b> {html.escape(label)} (<code>{target_chat_id}</code>)",
+        f"• <b>Range Scanned:</b> <code>{start_id:,}</code> → <code>{end_id:,}</code>",
+        f"• <b>Real Messages Found:</b> <code>{found_total:,}</code>",
+        f"• <b>Actually Deleted:</b> <code>{deleted_total:,}</code>",
+        f"• <b>Admin / Pinned Kept:</b> <code>{skipped_total:,}</code>",
+    ]
+    if older_48h_total:
+        lines.append(f"• <b>Skipped (&gt;48h Telegram Limit):</b> <code>{older_48h_total:,}</code>")
+    if failed_total:
+        lines.append(f"• <b>Failed / Blocked:</b> <code>{failed_total:,}</code>")
+    lines.append(f"• <b>Duration:</b> <code>{elapsed}s</code>")
+    if last_error:
+        lines.append(f"• <b>Telegram Error/Notice:</b> <code>{html.escape(last_error)}</code>")
+    lines.append("<b>┗━━━━━━━━━━━━━━━━━━┛</b>")
+
     try:
-        await status_msg.edit_text(summary, parse_mode=enums.ParseMode.HTML)
-        if auto_delete_status:
-            asyncio.create_task(safe_delete(status_msg, 8))
+        await status_msg.edit_text("\n".join(lines), parse_mode=enums.ParseMode.HTML)
+        # Keep reports with errors visible; only auto-clean clean in-chat group/channel summaries after 15s
+        if same_chat and chat_type != enums.ChatType.PRIVATE and failed_total == 0 and not last_error:
+            asyncio.create_task(safe_delete(status_msg, 15))
     except Exception:
         pass
 
@@ -417,187 +678,244 @@ async def list_chats(bot: Client, message: Message):
 
 
 # ============================================================
-# 2. PURGE SUITE (/purge, /purgechat, /purgepm, /purgechannel)
+# 2. UNIFIED SAFE PURGE (/purge for PM, Groups & Channels)
 # ============================================================
 
-@Client.on_message(filters.command("purge") & filters.group)
-async def purge_group_command(client: Client, message: Message):
-    if not await admin_check(message):
-        return await safe_delete(message)
-    if not await _bot_can_delete(client, message.chat.id):
-        err = await message.reply_text("❌ I need the <b>Delete Messages</b> admin permission!", parse_mode=enums.ParseMode.HTML)
-        asyncio.create_task(safe_delete(err, 8))
+@Client.on_message(filters.command("purge"))
+async def purge_command(client: Client, message: Message):
+    """Single safe-mode purge command for PM, Groups, and Channels (Day 1 -> Now)."""
+    if not message or not message.chat:
         return
-    start_id = message.reply_to_message.id if message.reply_to_message else 1
-    end_id = message.id
-    status_msg = await message.reply_text(
-        f"🧹 <b>Purging group messages</b> (<code>{start_id:,}</code> → <code>{end_id:,}</code>)...",
-        parse_mode=enums.ParseMode.HTML,
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Stop", callback_data=f"purge#stop#{message.chat.id}")]]),
-    )
-    await _purge_messages(
-        client,
-        target_chat_id=message.chat.id,
-        start_id=start_id,
-        end_id=end_id,
-        status_msg=status_msg,
-        label=message.chat.title or "Group",
-        check_rights=False,
-        stop_on_48h=(message.chat.type == enums.ChatType.GROUP),
-        auto_delete_status=True,
-    )
+    chat_type = message.chat.type
+    initiator_id = message.from_user.id if message.from_user else None
 
-
-@Client.on_message(filters.command("purgechat") & filters.private & filters.user(ADMINS))
-async def purge_chat_pm_command(client: Client, message: Message):
-    if len(message.command) < 2:
-        return await message.reply_text(
-            "<b>🧹 Remote Chat Purge</b>\nUsage: <code>/purgechat &lt;chat_id|@username&gt;</code>\n"
-            "<i>Deletes all messages from day 1 to latest where the bot has admin Delete Messages rights.</i>",
-            parse_mode=enums.ParseMode.HTML,
-        )
-    chat, err = await _resolve_target_chat(client, message.command[1])
-    if err or not chat:
-        return await message.reply_text(f"❌ Could not access chat: <code>{html.escape(err or 'Not found')}</code>", parse_mode=enums.ParseMode.HTML)
-    if chat.type == enums.ChatType.PRIVATE:
-        return await message.reply_text("ℹ️ Use <code>/purgepm</code> to purge bot PM messages.", parse_mode=enums.ParseMode.HTML)
-
-    target_chat_id = chat.id
-    if not await _bot_can_delete(client, target_chat_id):
-        return await message.reply_text(f"❌ I need <b>Delete Messages</b> admin rights in <code>{target_chat_id}</code>!", parse_mode=enums.ParseMode.HTML)
-    try:
-        probe = await client.send_message(target_chat_id, "🧹")
-        latest_id = probe.id
-        await safe_delete(probe)
-    except Exception as e:
-        return await message.reply_text(f"❌ Could not determine latest message ID: <code>{html.escape(str(e))}</code>", parse_mode=enums.ParseMode.HTML)
-
-    label = chat.title or str(target_chat_id)
-    status_msg = await message.reply_text(
-        f"🧹 <b>Purging {html.escape(label)}</b> (<code>1</code> → <code>{latest_id:,}</code>)...",
-        parse_mode=enums.ParseMode.HTML,
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Stop", callback_data=f"purge#stop#{target_chat_id}")]]),
-    )
-    await _purge_messages(
-        client,
-        target_chat_id=target_chat_id,
-        start_id=1,
-        end_id=latest_id,
-        status_msg=status_msg,
-        label=label,
-        check_rights=False,
-        stop_on_48h=(chat.type == enums.ChatType.GROUP),
-        auto_delete_status=False,
-    )
-
-
-@Client.on_message(filters.command("purgepm") & filters.private & filters.user(ADMINS))
-async def purge_pm_command(client: Client, message: Message):
-    start_id = message.reply_to_message.id if message.reply_to_message else 1
-    end_id = message.id
-    status_msg = await message.reply_text(
-        f"🧹 <b>Purging bot PM</b> (<code>{start_id:,}</code> → <code>{end_id:,}</code>)...\n"
-        "<i>Note: Telegram only lets bots delete PM messages up to 48 hours old.</i>",
-        parse_mode=enums.ParseMode.HTML,
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Stop", callback_data=f"purge#stop#{message.chat.id}")]]),
-    )
-    await _purge_messages(
-        client,
-        target_chat_id=message.chat.id,
-        start_id=start_id,
-        end_id=end_id,
-        status_msg=status_msg,
-        label="Bot PM",
-        check_rights=False,
-        stop_on_48h=True,
-        auto_delete_status=False,
-    )
-
-
-@Client.on_message(filters.command("purgechannel") & filters.channel)
-async def purge_channel_inline_command(client: Client, message: Message):
-    start_id = message.reply_to_message.id if message.reply_to_message else 1
-    end_id = message.id
-    status_msg = await message.reply_text(
-        f"🧹 <b>Purging channel</b> (<code>{start_id:,}</code> → <code>{end_id:,}</code>)...",
-        parse_mode=enums.ParseMode.HTML,
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Stop", callback_data=f"purge#stop#{message.chat.id}")]]),
-    )
-    await _purge_messages(
-        client,
-        target_chat_id=message.chat.id,
-        start_id=start_id,
-        end_id=end_id,
-        status_msg=status_msg,
-        label=message.chat.title or "Channel",
-        check_rights=True,
-        stop_on_48h=False,
-        auto_delete_status=True,
-    )
-
-
-@Client.on_message(filters.command("purgechannel") & filters.private & filters.user(ADMINS))
-async def purge_channel_pm_command(client: Client, message: Message):
-    if len(message.command) < 2:
-        return await message.reply_text(
-            "<b>🧹 Channel Purge</b>\n"
-            "• Send <code>/purgechannel</code> directly in the channel, OR\n"
-            "• Send <code>/purgechannel &lt;channel_id|@username&gt;</code> here in bot PM.",
-            parse_mode=enums.ParseMode.HTML,
-        )
-    chat, err = await _resolve_target_chat(client, message.command[1])
-    if err or not chat:
-        return await message.reply_text(f"❌ Could not access channel: <code>{html.escape(err or 'Not found')}</code>", parse_mode=enums.ParseMode.HTML)
-    if chat.type != enums.ChatType.CHANNEL:
-        return await message.reply_text("ℹ️ That is not a channel — use <code>/purgechat</code> for groups.", parse_mode=enums.ParseMode.HTML)
-
-    target_chat_id = chat.id
-    if not await _bot_can_delete(client, target_chat_id):
-        return await message.reply_text(f"❌ I need <b>Delete Messages</b> admin rights in <code>{target_chat_id}</code>!", parse_mode=enums.ParseMode.HTML)
-    try:
-        probe = await client.send_message(target_chat_id, "🧹")
-        latest_id = probe.id
-        await safe_delete(probe)
-    except Exception as e:
-        return await message.reply_text(f"❌ Could not determine latest message ID: <code>{html.escape(str(e))}</code>", parse_mode=enums.ParseMode.HTML)
-
-    label = chat.title or str(target_chat_id)
-    status_msg = await message.reply_text(
-        f"🧹 <b>Purging {html.escape(label)}</b> (<code>1</code> → <code>{latest_id:,}</code>)...",
-        parse_mode=enums.ParseMode.HTML,
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Stop", callback_data=f"purge#stop#{target_chat_id}")]]),
-    )
-    await _purge_messages(
-        client,
-        target_chat_id=target_chat_id,
-        start_id=1,
-        end_id=latest_id,
-        status_msg=status_msg,
-        label=label,
-        check_rights=False,
-        stop_on_48h=False,
-        auto_delete_status=False,
-    )
-
-
-@Client.on_callback_query(filters.regex(r"^purge#stop#"))
-async def purge_stop_callback(client: Client, query):
-    chat_type = query.message.chat.type if query.message and query.message.chat else None
+    # 1. Permission check for caller
     if chat_type == enums.ChatType.PRIVATE:
-        if not query.from_user or query.from_user.id not in ADMINS:
-            return await query.answer("Admins only!", show_alert=True)
+        if not initiator_id or initiator_id not in ADMINS:
+            return await message.reply_text("❌ <b>Admins only!</b>", parse_mode=enums.ParseMode.HTML)
+    elif chat_type in (enums.ChatType.GROUP, enums.ChatType.SUPERGROUP):
+        if not await admin_check(message):
+            return await safe_delete(message)
     elif chat_type != enums.ChatType.CHANNEL:
-        if not query.from_user or not await is_chat_admin(client, query.message.chat.id, query.from_user.id):
+        return
+
+    # 2. Resolve target chat & range
+    if chat_type == enums.ChatType.PRIVATE and len(message.command) > 1:
+        raw_arg = message.command[1]
+        chat_obj, link_msg_id, resolve_err = await _resolve_target_chat(client, raw_arg)
+        if resolve_err or not chat_obj:
+            return await message.reply_text(
+                f"❌ <b>Could not access chat:</b> <code>{html.escape(resolve_err or 'Not found')}</code>",
+                parse_mode=enums.ParseMode.HTML,
+            )
+        target_chat_id = chat_obj.id
+        target_type = chat_obj.type
+        label = chat_obj.title or chat_obj.first_name or str(target_chat_id)
+        pinned_id = getattr(getattr(chat_obj, "pinned_message", None), "id", None)
+        same_chat = (target_chat_id == message.chat.id)
+        start_id = 1
+        explicit_end = None
+        if len(message.command) > 2 and message.command[2].isdigit():
+            explicit_end = max(1, int(message.command[2]))
+        elif link_msg_id:
+            explicit_end = max(1, int(link_msg_id))
+    else:
+        chat_obj = message.chat
+        target_chat_id = message.chat.id
+        target_type = chat_type
+        label = "Bot PM" if chat_type == enums.ChatType.PRIVATE else (message.chat.title or str(target_chat_id))
+        try:
+            full_chat = await client.get_chat(target_chat_id)
+            pinned_id = getattr(getattr(full_chat, "pinned_message", None), "id", None)
+        except Exception:
+            pinned_id = None
+        same_chat = True
+        start_id = message.reply_to_message.id if message.reply_to_message else 1
+        explicit_end = message.id
+
+    if target_chat_id in ACTIVE_PURGES:
+        return await message.reply_text(
+            f"⚠️ A <code>/purge</code> is already running for <code>{target_chat_id}</code>.",
+            parse_mode=enums.ParseMode.HTML,
+        )
+
+    # 3. Verify bot Delete Messages permission (groups/supergroups/channels)
+    if target_type != enums.ChatType.PRIVATE:
+        if not await _bot_can_delete(client, target_chat_id):
+            err_msg = await message.reply_text(
+                f"❌ <b>Cannot purge {html.escape(label)}:</b> I need the <b>Delete Messages</b> admin permission!",
+                parse_mode=enums.ParseMode.HTML,
+            )
+            if same_chat:
+                asyncio.create_task(safe_delete(err_msg, 10))
+            return
+
+    # 4. Determine latest message ID for remote targets
+    if explicit_end is None:
+        try:
+            probe = await client.send_message(target_chat_id, "🧹")
+            explicit_end = probe.id
+            await safe_delete(probe)
+        except Exception as e:
+            return await message.reply_text(
+                f"❌ <b>Cannot probe latest message in {html.escape(label)}:</b> <code>{html.escape(str(e))}</code>\n\n"
+                f"<i>Tip: Pass a channel post link or last message ID like <code>/purge {target_chat_id} 5000</code>, "
+                "or run <code>/purge</code> directly inside that chat.</i>",
+                parse_mode=enums.ParseMode.HTML,
+            )
+    end_id = explicit_end
+
+    # 5. Live scan & show Confirm Card with real live data
+    status_msg = await message.reply_text("🔍 <b>Scanning live chat data...</b>", parse_mode=enums.ParseMode.HTML)
+    admin_ids = await _fetch_group_admin_ids(client, target_chat_id, target_type)
+    if target_type == enums.ChatType.PRIVATE and initiator_id:
+        admin_ids.add(initiator_id)
+
+    try:
+        members_cnt = await client.get_chat_members_count(target_chat_id) if target_type != enums.ChatType.PRIVATE else None
+    except Exception:
+        members_cnt = None
+
+    keep_preview_ids = {status_msg.id} if same_chat else set()
+    preview = await _collect_live_preview(
+        client,
+        target_chat_id=target_chat_id,
+        chat_type=target_type,
+        start_id=start_id,
+        end_id=end_id,
+        admin_ids=admin_ids,
+        pinned_id=pinned_id,
+        keep_msg_ids=keep_preview_ids,
+    )
+    if preview.get("error"):
+        return await status_msg.edit_text(
+            f"❌ <b>Live Scan Failed:</b> <code>{html.escape(preview['error'])}</code>",
+            parse_mode=enums.ParseMode.HTML,
+        )
+
+    token = uuid.uuid4().hex[:8]
+    PENDING_PURGES[token] = {
+        "target_chat_id": target_chat_id,
+        "chat_type": target_type,
+        "label": label,
+        "start_id": start_id,
+        "end_id": end_id,
+        "initiator_id": initiator_id,
+        "admin_ids": admin_ids,
+        "pinned_id": pinned_id,
+        "same_chat": same_chat,
+    }
+
+    type_label = getattr(target_type, "name", str(target_type))
+    window_label = "Full Range" if preview["exact"] else f"Latest {preview['checked_span']:,} IDs"
+    lines = [
+        "<b>┏━━〔 ⚠️ 𝗖𝗢𝗡𝗙𝗜𝗥𝗠 𝗦𝗔𝗙𝗘 𝗣𝗨𝗥𝗚𝗘 〕━━┓</b>",
+        f"• <b>Target:</b> {html.escape(label)} (<code>{target_chat_id}</code>)",
+        f"• <b>Chat Type:</b> <code>{html.escape(type_label)}</code>"
+        + (f" · <b>Members:</b> <code>{members_cnt:,}</code>" if members_cnt is not None else ""),
+        f"• <b>Bot Delete Rights:</b> <code>{'✅ Yes' if target_type != enums.ChatType.PRIVATE else 'PM Owner'}</code>",
+        f"• <b>ID Range:</b> <code>{start_id:,}</code> → <code>{end_id:,}</code> (<code>{preview['total_span']:,}</code> IDs)",
+    ]
+    if target_type in (enums.ChatType.GROUP, enums.ChatType.SUPERGROUP):
+        lines.append(f"• <b>Protected Admins:</b> <code>{len(admin_ids):,}</code>")
+    lines.extend([
+        "",
+        f"<b>📊 Live Data ({window_label}):</b>",
+        f"• <b>Existing Messages:</b> <code>{preview['found']:,}</code>",
+        f"• <b>Protected (Admin/Pinned):</b> <code>{preview['protected']:,}</code>",
+        f"• <b>Deletable (Safe Mode):</b> <code>{preview['deletable']:,}</code>",
+    ])
+    if preview["older_48h"]:
+        lines.append(f"• <b>Locked (&gt;48h Telegram Limit):</b> <code>{preview['older_48h']:,}</code>")
+    lines.append("<b>┗━━━━━━━━━━━━━━━━━━┛</b>")
+    lines.append(f"<i>Tap a button below to scan &amp; delete across <code>{start_id:,}</code> → <code>{end_id:,}</code>.</i>")
+
+    if target_type == enums.ChatType.PRIVATE:
+        safe_btn = "🛡 Confirm Safe Purge (Keep Admin Texts)"
+        all_btn = "💥 Purge All PM (48h Limit)"
+    elif target_type == enums.ChatType.CHANNEL:
+        safe_btn = "🛡 Confirm Safe Purge (Keep Pinned)"
+        all_btn = "💥 Purge All Channel Posts"
+    else:
+        safe_btn = "🛡 Confirm Safe Purge (Skip Admins)"
+        all_btn = "💥 Purge All Msgs (Incl. Admins)"
+
+    btn = InlineKeyboardMarkup([
+        [InlineKeyboardButton(safe_btn, callback_data=f"purge#safe#{token}")],
+        [InlineKeyboardButton(all_btn, callback_data=f"purge#all#{token}")],
+        [InlineKeyboardButton("❌ Cancel", callback_data=f"purge#cancel#{token}")],
+    ])
+    await status_msg.edit_text("\n".join(lines), parse_mode=enums.ParseMode.HTML, reply_markup=btn)
+
+
+@Client.on_callback_query(filters.regex(r"^purge#"))
+async def purge_callback(client: Client, query):
+    parts = query.data.split("#", 2)
+    if len(parts) != 3:
+        return await query.answer()
+    _, action, payload = parts
+
+    if action == "stop":
+        try:
+            target_id = int(payload)
+        except ValueError:
+            return await query.answer()
+        chat_type = query.message.chat.type if query.message and query.message.chat else None
+        if chat_type == enums.ChatType.PRIVATE:
+            if not query.from_user or query.from_user.id not in ADMINS:
+                return await query.answer("Admins only!", show_alert=True)
+        elif not query.from_user or (
+            query.from_user.id not in ADMINS and not await is_chat_admin(client, target_id, query.from_user.id)
+        ):
             return await query.answer("Admins only!", show_alert=True)
-    elif query.from_user and query.from_user.id not in ADMINS and not await is_chat_admin(client, query.message.chat.id, query.from_user.id):
+        PURGE_STOP.add(target_id)
+        return await query.answer("Stopping safely...")
+
+    if action == "cancel":
+        job = PENDING_PURGES.pop(payload, None)
+        if job and query.from_user and query.from_user.id not in ADMINS and query.from_user.id != job.get("initiator_id"):
+            if not await is_chat_admin(client, job["target_chat_id"], query.from_user.id):
+                PENDING_PURGES[payload] = job
+                return await query.answer("Admins only!", show_alert=True)
+        await safe_delete(query.message)
+        return await query.answer("Purge cancelled.")
+
+    if action not in ("safe", "all"):
+        return await query.answer()
+
+    job = PENDING_PURGES.pop(payload, None)
+    if not job:
+        return await query.answer("Confirmation expired. Run /purge again.", show_alert=True)
+
+    uid = query.from_user.id if query.from_user else None
+    authorized = False
+    if uid and (uid in ADMINS or uid == job.get("initiator_id")):
+        authorized = True
+    elif uid and job["chat_type"] != enums.ChatType.PRIVATE:
+        authorized = await is_chat_admin(client, job["target_chat_id"], uid)
+
+    if not authorized:
+        PENDING_PURGES[payload] = job
         return await query.answer("Admins only!", show_alert=True)
 
+    if job["target_chat_id"] in ACTIVE_PURGES:
+        return await query.answer("A purge is already running in this chat!", show_alert=True)
+
+    safe_mode = (action == "safe")
+    ACTIVE_PURGES.add(job["target_chat_id"])
     try:
-        target_id = int(query.data.split("#", 2)[2])
-    except (IndexError, ValueError):
-        return await query.answer()
-    PURGE_STOP.add(target_id)
-    await query.answer("Stopping purge...")
+        await query.answer("Starting purge...")
+        await query.message.edit_text(
+            f"🧹 <b>Starting {'🛡 Safe Purge' if safe_mode else '💥 Full Purge'}...</b>\n"
+            f"• <b>Target:</b> {html.escape(job['label'])} (<code>{job['target_chat_id']}</code>)\n"
+            f"• <b>Range:</b> <code>{job['start_id']:,}</code> → <code>{job['end_id']:,}</code>",
+            parse_mode=enums.ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Stop Purge", callback_data=f"purge#stop#{job['target_chat_id']}")]]),
+        )
+        asyncio.create_task(_run_safe_purge(client, job, safe_mode, query.message))
+    except Exception:
+        ACTIVE_PURGES.discard(job["target_chat_id"])
+        raise
 
 
 # ============================================================

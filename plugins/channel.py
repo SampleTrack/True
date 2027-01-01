@@ -29,7 +29,7 @@ _TG_POST_LINK_RE = re.compile(
 _RESULT_LABELS = {
     "saved": "✅ Saved to database!",
     "duplicate": "ℹ️ Already in database (duplicate).",
-    "rejected_non_video": "❌ Rejected: Only valid video files (.mkv/.mp4, no .mov/.webm/non-videos) are allowed.",
+    "rejected_non_video": "❌ Rejected: Non-media files (zip, pdf, images, text, etc.) are not allowed.",
     "rejected_no_audio": "❌ Rejected: Video has no audio track.",
     "unsupported": "❌ Unsupported message (no media found).",
     "error": "❌ Failed to save media.",

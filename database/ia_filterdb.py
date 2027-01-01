@@ -63,20 +63,15 @@ BAD_NAME_FILTER = {
     ]
 }
 
-_MOVIE_VIDEO_EXT_RE = r'(mkv|mp4|avi|m4v|ts|flv|wmv|mpg|mpeg|mp3|aac|flac|m4a|ogg|wav|opus)$'
-_MOVIE_VIDEO_EXT_PY = re.compile(r'(?:\.| )' + _MOVIE_VIDEO_EXT_RE, re.IGNORECASE)
-_EXCLUDED_VIDEO_EXT_PY = re.compile(r'(?:\.| )(mov|webm)$', re.IGNORECASE)
-_NON_MEDIA_MIME_RE = r'^(image|text)/|video/(quicktime|webm)'
+_NON_MEDIA_EXT_RE = r'(zip|rar|7z|tar|gz|pdf|txt|srt|ass|vtt|sub|nfo|apk|exe|msi|iso|img|jpg|jpeg|png|gif|webp|bmp|svg|html|htm|json|xml|doc|docx|xls|xlsx|ppt|pptx|torrent)$'
+_NON_MEDIA_EXT_PY = re.compile(r'(?:\.| )' + _NON_MEDIA_EXT_RE, re.IGNORECASE)
+_NON_MEDIA_MIME_RE = r'^(image|text)/|application/(zip|x-rar|x-7z|pdf|octet-stream|vnd\.android\.package-archive|x-msdownload|x-bittorrent|json|xml)'
 
 NON_VIDEO_FILTER = {
     '$or': [
+        {'file_type': {'$nin': ['document', 'video', 'audio']}},
         {'mime_type': {'$regex': _NON_MEDIA_MIME_RE, '$options': 'i'}},
-        {'file_name': {'$regex': r'[\s\.](mov|webm)$', '$options': 'i'}},
-        {
-            'file_type': 'document',
-            'mime_type': {'$not': {'$regex': r'^(video|audio)/', '$options': 'i'}},
-            'file_name': {'$not': {'$regex': _MOVIE_VIDEO_EXT_RE, '$options': 'i'}},
-        },
+        {'file_name': {'$regex': r'[\s\.]' + _NON_MEDIA_EXT_RE, '$options': 'i'}},
     ]
 }
 
@@ -180,21 +175,15 @@ def is_valid_media_record(file_name: str, file_size, file_type) -> bool:
 
 
 def is_allowed_video_media(file_name: str, file_size, file_type: str, mime_type: str = None) -> bool:
-    """Return True for valid document, video, and audio media; rejects .mov, .webm, images, and non-media files."""
+    """Accept all valid document, video, and audio media; reject non-media files like zip, pdf, images, text, apk."""
     if not is_valid_media_record(file_name, file_size, file_type):
         return False
     mime = (mime_type or '').lower().strip()
     if mime and re.match(_NON_MEDIA_MIME_RE, mime, re.IGNORECASE):
         return False
-    if _EXCLUDED_VIDEO_EXT_PY.search(file_name):
+    if _NON_MEDIA_EXT_PY.search(file_name):
         return False
-    if file_type in ('video', 'audio'):
-        return True
-    if file_type == 'document':
-        if mime.startswith(('video/', 'audio/')):
-            return True
-        return bool(_MOVIE_VIDEO_EXT_PY.search(file_name))
-    return False
+    return file_type in ('document', 'video', 'audio')
 
 
 async def save_file(media, skip_criteria: bool = False):

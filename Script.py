@@ -119,7 +119,7 @@ Hey {}!
     CHANNEL_CAP = """<b>📂 {title}</b>
 <b>💾 Size:</b> <code>{size}</code> · <b>Requested by:</b> {mention}
 
-⏳ <b>Auto-deletes in {delay} min</b> — forward to <b>Saved Messages</b> or tap <b>Save to My PM</b> to keep it.
+⏳ <b>Auto-deletes in {delay} min</b> — <b>forward</b> this file to <b>Saved Messages</b> to keep the video, or tap <b>Save to Saved Messages</b> to save its link.
 
 <i>© {source}</i>"""
 

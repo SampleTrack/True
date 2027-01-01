@@ -6,7 +6,7 @@ import time
 from typing import Optional
 
 from pyrogram import Client, enums, filters
-from pyrogram.errors import FloodWait, MessageNotModified, PeerIdInvalid, UserIsBlocked
+from pyrogram.errors import FloodWait, PeerIdInvalid, UserIsBlocked
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from database.users_chats_db import db, ist_now
@@ -18,6 +18,7 @@ from utils import (
     get_size,
     refresh_bot_settings,
     safe_delete,
+    safe_edit_or_replace,
     set_bot_setting,
     temp,
 )
@@ -276,14 +277,12 @@ async def bot_settings_callback(client, query):
         sent = await send_promo_cycle(client)
         return await query.answer(f"Promo sent to {sent} random group(s)!", show_alert=True)
 
-    try:
-        await query.message.edit_text(
-            build_admin_settings_text(),
-            parse_mode=enums.ParseMode.HTML,
-            reply_markup=build_admin_settings_markup(),
-        )
-    except MessageNotModified:
-        pass
+    await safe_edit_or_replace(
+        query.message,
+        build_admin_settings_text(),
+        reply_markup=build_admin_settings_markup(),
+        parse_mode=enums.ParseMode.HTML,
+    )
 
 
 # --- CUSTOM PROMO COMMANDS ---

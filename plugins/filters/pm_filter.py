@@ -25,6 +25,7 @@ from utils import (
     DEL_INFO_ALERT,
     TTLCache,
     build_filter_rows,
+    build_share_saved_url,
     check_verification,
     generate_file_buttons,
     get_bot_setting,
@@ -272,6 +273,7 @@ async def pm_file_delivery(client, query):
                 delay=delay_min,
                 source=html.escape(temp.B_NAME or "Bot"),
             )[:1024]
+            share_url = build_share_saved_url(f.file_name, size, file_id, temp.U_NAME)
             file_send = await client.send_cached_media(
                 chat_id=FILE_CHANNEL,
                 file_id=file_id,
@@ -279,7 +281,7 @@ async def pm_file_delivery(client, query):
                 protect_content=protect,
                 parse_mode=enums.ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("📥 Save to My PM", url=f"https://t.me/{temp.U_NAME}?start=file_{file_id}")],
+                    [InlineKeyboardButton("📤 Save to Saved Messages", url=share_url)],
                     [InlineKeyboardButton("📢 Updates", url=UPDATE_CHANNEL), InlineKeyboardButton("⏳ Why Auto-Delete?", callback_data="delinfo")],
                 ]),
             )
@@ -288,7 +290,7 @@ async def pm_file_delivery(client, query):
                 parse_mode=enums.ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton('📥 Download Link', url=file_send.link)],
-                    [InlineKeyboardButton("💾 Save to My PM", url=f"https://t.me/{temp.U_NAME}?start=file_{file_id}"), InlineKeyboardButton("⚠️ Help", url=FILE_FORWARD)],
+                    [InlineKeyboardButton("📤 Save to Saved Messages", url=share_url), InlineKeyboardButton("⚠️ Help", url=FILE_FORWARD)],
                 ]),
             )
             await query.answer('File ready!')

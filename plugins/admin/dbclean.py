@@ -1,7 +1,6 @@
 import os
 
 from pyrogram import Client, enums, filters
-from pyrogram.errors import MessageNotModified
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from database.ia_filterdb import (
@@ -11,7 +10,7 @@ from database.ia_filterdb import (
 )
 from database.users_chats_db import db
 from info import ADMINS
-from utils import STATS_CACHE, get_size
+from utils import STATS_CACHE, get_size, safe_edit_or_replace
 
 CATEGORY_LABELS = {
     'corrupt': 'Corrupt Media',
@@ -114,10 +113,7 @@ async def dbclean_callback(client, query):
 
     if action == "refresh":
         text, markup = await _build_report()
-        try:
-            await query.message.edit_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
-        except MessageNotModified:
-            pass
+        await safe_edit_or_replace(query.message, text, reply_markup=markup, parse_mode=enums.ParseMode.HTML)
         return await query.answer("Refreshed!")
 
     if action == "preview":
@@ -145,16 +141,17 @@ async def dbclean_callback(client, query):
                 InlineKeyboardButton("⬅️ Back", callback_data="dbclean#refresh#all"),
             ]
         ])
-        await query.message.edit_text(
+        await safe_edit_or_replace(
+            query.message,
             f"⚠️ <b>Confirm Deletion</b>\n\nAre you sure you want to permanently delete <b>{label}</b> from MongoDB?",
-            parse_mode=enums.ParseMode.HTML,
             reply_markup=confirm_markup,
+            parse_mode=enums.ParseMode.HTML,
         )
         return await query.answer()
 
     if action == "confirm":
         await query.answer("Cleaning database...")
-        await query.message.edit_text("🧹 Cleaning in progress, please wait...")
+        status_msg = await safe_edit_or_replace(query.message, "🧹 Cleaning in progress, please wait...")
         if target == "all_junk":
             c_del = await delete_media_category("corrupt")
             b_del = await delete_media_category("bad_name")
@@ -187,4 +184,4 @@ async def dbclean_callback(client, query):
             summary = f"✅ Deleted <code>{deleted:,}</code> items from <b>{label}</b>.\n\n"
 
         text, markup = await _build_report()
-        await query.message.edit_text(summary + text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+        await safe_edit_or_replace(status_msg or query.message, summary + text, reply_markup=markup, parse_mode=enums.ParseMode.HTML)

@@ -22,6 +22,7 @@ from utils import (
     build_filter_rows,
     build_home_screen,
     build_live_stats_text,
+    build_share_saved_url,
     check_verification,
     generate_file_buttons,
     get_bot_setting,
@@ -35,6 +36,7 @@ from utils import (
     parse_search_query,
     record_search_term,
     safe_delete,
+    safe_edit_or_replace,
     temp,
 )
 
@@ -141,6 +143,7 @@ async def deliver_file(client, query, file_id, ident):
                 delay=delay_min,
                 source=safe_chat_title,
             )[:1024]
+            share_url = build_share_saved_url(title, size, file_id, temp.U_NAME)
             file_send = await client.send_cached_media(
                 chat_id=FILE_CHANNEL,
                 file_id=file_id,
@@ -148,13 +151,13 @@ async def deliver_file(client, query, file_id, ident):
                 protect_content=is_protected,
                 parse_mode=enums.ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("📥 Save to My PM", url=f"https://t.me/{temp.U_NAME}?start=file_{file_id}")],
+                    [InlineKeyboardButton("📤 Save to Saved Messages", url=share_url)],
                     [InlineKeyboardButton("📢 Updates", url=UPDATE_CHANNEL), InlineKeyboardButton("⏳ Why Auto-Delete?", callback_data="delinfo")],
                 ]),
             )
             info_markup = InlineKeyboardMarkup([
                 [InlineKeyboardButton('📥 Download Link', url=file_send.link)],
-                [InlineKeyboardButton("💾 Save to My PM", url=f"https://t.me/{temp.U_NAME}?start=file_{file_id}"), InlineKeyboardButton("⚠️ Help", url=FILE_FORWARD)],
+                [InlineKeyboardButton("📤 Save to Saved Messages", url=share_url), InlineKeyboardButton("⚠️ Help", url=FILE_FORWARD)],
             ])
             try:
                 info_msg = await query.message.reply_text(
@@ -410,10 +413,13 @@ async def cb_handler(client: Client, query: CallbackQuery):
     else:
         return
 
-    try:
-        await query.message.edit_text(text=text, reply_markup=markup, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True)
-    except MessageNotModified:
-        pass
+    await safe_edit_or_replace(
+        query.message,
+        text=text,
+        reply_markup=markup,
+        parse_mode=enums.ParseMode.HTML,
+        disable_web_page_preview=True,
+    )
     if query.data not in ("admin_stats", "admin_dbclean"):
         await query.answer()
 

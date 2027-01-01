@@ -11,10 +11,11 @@ import time as _time
 from collections import Counter, OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from urllib.parse import quote
 
 import aiohttp
 from pyrogram import enums
-from pyrogram.errors import UserNotParticipant
+from pyrogram.errors import MediaCaptionTooLong, MessageNotModified, UserNotParticipant
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from Script import script
@@ -106,7 +107,7 @@ CHAT_ADMIN_CACHE = TTLCache(maxsize=1000, ttl=300)
 
 DEL_INFO_ALERT = (
     "⏳ Auto-delete protects the channel from copyright removal.\n"
-    "Tap 'Save to My PM' or forward this file to your personal Saved Messages to keep it forever!"
+    "Forward this file to your personal Saved Messages to keep the video, or tap 'Save to Saved Messages' to save its permanent link!"
 )
 
 QUALITY_OPTIONS = ("480p", "720p", "1080p", "2160p")
@@ -401,6 +402,64 @@ async def safe_delete(message, delay: int = 0):
         await message.delete()
     except Exception:
         pass
+
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _visible_utf16_len(text: str) -> int:
+    """Estimate Telegram's visible caption/message length in UTF-16 code units."""
+    plain = html.unescape(_HTML_TAG_RE.sub("", text or ""))
+    return len(plain.encode("utf-16-le")) // 2
+
+
+async def safe_edit_or_replace(
+    message,
+    text: str,
+    reply_markup=None,
+    parse_mode=enums.ParseMode.HTML,
+    disable_web_page_preview: bool = True,
+):
+    """Edit message text, or replace media messages with a text message when >1024 caption limit."""
+    if message is None:
+        return None
+    is_media = bool(getattr(message, "media", None))
+    if is_media and _visible_utf16_len(text) > 1000:
+        new_msg = await message._client.send_message(
+            chat_id=message.chat.id,
+            text=text,
+            reply_markup=reply_markup,
+            parse_mode=parse_mode,
+            disable_web_page_preview=disable_web_page_preview,
+        )
+        await safe_delete(message)
+        return new_msg
+    try:
+        return await message.edit_text(
+            text=text,
+            reply_markup=reply_markup,
+            parse_mode=parse_mode,
+            disable_web_page_preview=disable_web_page_preview,
+        )
+    except MessageNotModified:
+        return message
+    except MediaCaptionTooLong:
+        new_msg = await message._client.send_message(
+            chat_id=message.chat.id,
+            text=text,
+            reply_markup=reply_markup,
+            parse_mode=parse_mode,
+            disable_web_page_preview=disable_web_page_preview,
+        )
+        await safe_delete(message)
+        return new_msg
+
+
+def build_share_saved_url(title: str, size: str, file_id: str, bot_username: str) -> str:
+    """Build Telegram Share URL opening the share sheet (Saved Messages appears at top)."""
+    deep_link = f"https://t.me/{bot_username}?start=file_{file_id}"
+    share_text = f"🎬 {str(title or 'Movie')[:60]} ({size})"
+    return f"https://t.me/share/url?url={quote(deep_link, safe='')}&text={quote(share_text, safe='')}"
 
 
 async def _ensure_user_doc(user):

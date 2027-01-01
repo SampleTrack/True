@@ -73,10 +73,12 @@ async def _validate_and_save_media(bot, message):
     if not is_allowed_video_media(clean_name, file_size, file_type, mime_type):
         return "rejected_non_video"
 
-    has_audio = await check_file_has_audio(bot, media.file_id, raw_name)
-    if has_audio is False:
-        logger.info(f"Skipped no-audio video during indexing: {raw_name!r}")
-        return "rejected_no_audio"
+    is_video_stream = file_type == "video" or (mime_type or "").lower().startswith("video/")
+    if is_video_stream:
+        has_audio = await check_file_has_audio(bot, media.file_id, raw_name)
+        if has_audio is False:
+            logger.info(f"Skipped no-audio video during indexing: {raw_name!r}")
+            return "rejected_no_audio"
 
     saved, code = await save_file(media, skip_criteria=True)
     if saved:

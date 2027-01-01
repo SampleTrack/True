@@ -9,3 +9,4 @@ motor==3.7.0
 beautifulsoup4
 aiohttp
 pytz
+yt-dlp

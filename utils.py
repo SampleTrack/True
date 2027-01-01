@@ -8,7 +8,7 @@ import string
 import subprocess
 import time as _time
 from collections import OrderedDict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import aiohttp
@@ -698,3 +698,95 @@ def build_admin_settings_markup() -> InlineKeyboardMarkup:
         ],
         [InlineKeyboardButton("🏠 Admin Home", callback_data="start")],
     ])
+
+
+CHAT_ADMIN_CACHE = TTLCache(maxsize=1000, ttl=300)
+_TIME_UNIT_RE = re.compile(r"^(\d+)([mhd])$", re.IGNORECASE)
+
+
+def extract_time(time_val: str) -> Optional[datetime]:
+    """Parse durations like '10m', '2h', '7d' into a UTC-aware datetime for Pyrogram v2 until_date."""
+    if not time_val:
+        return None
+    match = _TIME_UNIT_RE.match(time_val.strip())
+    if not match:
+        return None
+    amount = int(match.group(1))
+    unit = match.group(2).lower()
+    if amount <= 0:
+        return None
+    if unit == "m":
+        delta = timedelta(minutes=amount)
+    elif unit == "h":
+        delta = timedelta(hours=amount)
+    elif unit == "d":
+        delta = timedelta(days=amount)
+    else:
+        return None
+    return datetime.now(timezone.utc) + delta
+
+
+def extract_user(message, arg_index: int = 1):
+    """Extract (user_id_or_username, display_name) from a reply or command argument."""
+    reply = getattr(message, "reply_to_message", None)
+    if reply and getattr(reply, "from_user", None):
+        user = reply.from_user
+        return user.id, (user.first_name or "User")
+
+    cmd = getattr(message, "command", None) or []
+    if len(cmd) <= arg_index:
+        return None, None
+
+    target = str(cmd[arg_index]).strip()
+    entities = getattr(message, "entities", None) or []
+    for ent in entities:
+        if getattr(ent, "type", None) == enums.MessageEntityType.TEXT_MENTION and getattr(ent, "user", None):
+            return ent.user.id, (ent.user.first_name or "User")
+
+    if target.lstrip("-").isdigit():
+        return int(target), target
+    if target.startswith("@") and len(target) >= 4:
+        return target, target
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9_]{3,}$", target):
+        return f"@{target}", f"@{target}"
+    return None, None
+
+
+async def admin_check(message) -> bool:
+    """Return True if sender is a bot admin, group admin/owner, or anonymous group admin."""
+    if not message or not getattr(message, "chat", None):
+        return False
+
+    from_user = getattr(message, "from_user", None)
+    if from_user is None:
+        sender_chat = getattr(message, "sender_chat", None)
+        return bool(sender_chat and sender_chat.id == message.chat.id)
+
+    uid = from_user.id
+    if uid in ADMINS:
+        return True
+
+    if message.chat.type == enums.ChatType.PRIVATE:
+        return False
+
+    key = (message.chat.id, uid)
+    cached = CHAT_ADMIN_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    client = getattr(message, "_client", None)
+    if client is None:
+        return False
+
+    try:
+        member = await client.get_chat_member(message.chat.id, uid)
+        is_adm = member.status in (enums.ChatMemberStatus.ADMINISTRATOR, enums.ChatMemberStatus.OWNER)
+        CHAT_ADMIN_CACHE[key] = is_adm
+        return is_adm
+    except Exception:
+        return False
+
+
+async def admin_filter(_, client, message) -> bool:
+    """Pyrogram filter wrapper around admin_check."""
+    return await admin_check(message)

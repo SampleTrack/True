@@ -15,6 +15,8 @@ Use the admin controls below to view live stats, bot settings, database cleanup,
 
 • <b>Group Search:</b> Simply type any movie or series name in a group where I am added.
 • <b>Inline Search:</b> Type <code>@{} movie_name</code> in any chat (use <code>| video</code> or <code>| document</code> to filter).
+• <b>/song</b> <i>name</i> (PM) — Download audio/MP3 from YouTube.
+• <b>/video</b> <i>name</i> — Download video/MP4 from YouTube.
 • <b>/start</b> — Start the bot or open a file link.
 • <b>/verification</b> — Check your 12-hour verification status.
 • <b>/ping</b> — Check bot latency and status."""
@@ -27,15 +29,18 @@ Use the admin controls below to view live stats, bot settings, database cleanup,
 
 • <code>/settings</code> — Live CAPS settings, intervals &amp; maintenance
 • <code>/stats</code> — Files, users, chats &amp; MongoDB storage
-• <code>/dbclean</code> — Size report, non-video/.mov/.webm &amp; junk clean
+• <code>/dbclean</code> — Size report, non-media &amp; junk clean
 • <code>/noaudio [limit|overnight|reset]</code> — Scan &amp; delete no-audio videos
 • <code>/index</code> — Index historical channel posts with criteria checks
 • <code>/cleanpm</code> — Purge bot PM (up to 48h)
 • <code>/cleangroup</code> — Purge group (in-group or <code>/cleangroup &lt;id&gt;</code>)
+• <code>/ban</code> / <code>/tban</code> / <code>/unban</code> — Group ban (PM: bot DB ban)
+• <code>/mute</code> / <code>/tmute</code> / <code>/unmute</code> — Mute / unmute member
+• <code>/pin</code> / <code>/unpin</code> — Pin or unpin replied message
+• <code>/inkick</code> / <code>/dkick</code> / <code>/instatus</code> — Inactive &amp; deleted member tools
 • <code>/addpromo</code> / <code>/listpromo</code> / <code>/delpromo</code> — Promos
 • <code>/broadcast</code> / <code>/pinbroadcast</code> — User broadcast
 • <code>/grp_broadcast</code> / <code>/pin_grp_broadcast</code> — Group broadcast
-• <code>/ban</code> / <code>/unban</code> — Ban or unban user
 • <code>/disable</code> / <code>/enable</code> — Disable or enable group
 • <code>/channel</code> — Indexed channels | <code>/delete</code> — Delete file
 • <code>/users</code> / <code>/chats</code> — Export lists
@@ -158,3 +163,13 @@ Your verification is complete. You now have unlimited access for the next <b>12 
 • Indexed Channels: <code>{channels}</code>
 
 #{username}"""
+
+    CREATOR_REQUIRED = "⚠️ <b>Only group admins or the creator can use this command.</b>"
+    ADMIN_REQUIRED = "❌ <b>I need admin permissions (Ban Users) to perform this action.</b>"
+    START_KICK = "🔁 <b>Scanning members and kicking matching accounts...</b>"
+    INPUT_REQUIRED = (
+        "ℹ️ <b>Specify which inactive status(es) to kick:</b>\n"
+        "<code>recently</code>, <code>within_week</code>, <code>within_month</code>, <code>long_time_ago</code>"
+    )
+    KICKED = "✅ <b>Kicked <code>{:,}</code> inactive member(s).</b>"
+    DKICK = "✅ <b>Kicked <code>{:,}</code> deleted account(s).</b>"

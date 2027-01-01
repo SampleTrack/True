@@ -1,4 +1,4 @@
-# 🎬 True (v6.2.3) — Telegram File Search Bot
+# 🎬 True (v6.3.0) — Telegram File Search Bot
 
 A high-speed Telegram bot that indexes media files from channels and delivers them on demand — with ranked inline, group, and PM search, force-subscribe, restart-safe verification tokens, automated promotions, and MongoDB cleanup controls.
 
@@ -117,21 +117,26 @@ python bot.py
 | `/about` | Show bot info & version |
 | `/ping` | Check latency, uptime & version |
 | `/verification` | Check your 12-hour verification status |
+| `/song` / `/mp3` | Download audio/MP3 from YouTube (PM) |
+| `/video` / `/mp4` | Download video/MP4 from YouTube |
 
 ### Admin Commands
 | Command | Description |
 |---------|-------------|
 | `/settings` | Interactive CAPS bot settings, intervals & maintenance panel |
 | `/stats` | Show total files, sizes, users, chats & MongoDB storage |
-| `/dbclean` | Size breakdown, Clean All Junk (incl. non-videos/.mov/.webm), and DB cleanup |
+| `/dbclean` | Size breakdown, Clean All Junk (incl. non-media zip/pdf/images), and DB cleanup |
 | `/noaudio [limit\|overnight\|reset]` | 12-hour resumable scan & deletion of videos without audio |
 | `/index` | Manually index historical channel posts with full criteria checks |
 | `/cleangroup` | Delete group messages (in-group or `/cleangroup <group_id>`) |
 | `/cleanpm` | Purge bot PM messages (up to 48h Telegram limit) |
+| `/ban` / `/tban` / `/unban` | Group ban/unban (in PM: global bot DB ban/unban) |
+| `/mute` / `/tmute` / `/unmute` | Mute, temp-mute, or unmute a group member |
+| `/pin` / `/unpin` | Pin or unpin replied message in group |
+| `/inkick` / `/dkick` / `/instatus` | Kick inactive/deleted accounts & inspect member statuses |
 | `/addpromo` / `/listpromo` / `/delpromo` | Manage custom group promo texts |
 | `/broadcast` / `/pinbroadcast` | Concurrent user broadcast (prunes deleted accounts) |
 | `/grp_broadcast` / `/pin_grp_broadcast` | Concurrent group broadcast |
-| `/ban` / `/unban` | Ban or unban a user |
 | `/disable` / `/enable` | Disable or enable a group |
 | `/invite` / `/leave` | Group invite or leave controls |
 | `/users` / `/chats` | Export database user/chat lists |
@@ -147,6 +152,7 @@ python bot.py
 |-------|------------|
 | Telegram client | [Pyrofork](https://github.com/Mayuri-Chan/pyrofork) (Pyrogram fork) |
 | Database | MongoDB via [Motor](https://motor.readthedocs.io/) + [PyMongo](https://pymongo.readthedocs.io/) |
+| Media downloads | [yt-dlp](https://github.com/yt-dlp/yt-dlp) |
 | Web server | [aiohttp](https://docs.aiohttp.org/) |
 | HTML parsing | [BeautifulSoup4](https://www.crummy.com/software/BeautifulSoup/) |
 | Hosting | [Render](https://render.com) |

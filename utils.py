@@ -11,7 +11,6 @@ import time as _time
 from collections import Counter, OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-from urllib.parse import quote
 
 import aiohttp
 from pyrogram import enums
@@ -106,8 +105,8 @@ FILES_SIZE_CACHE = TTLCache(maxsize=5, ttl=300)
 CHAT_ADMIN_CACHE = TTLCache(maxsize=1000, ttl=300)
 
 DEL_INFO_ALERT = (
-    "⏳ Auto-delete protects the channel from copyright removal.\n"
-    "Forward this file to your personal Saved Messages to keep the video, or tap 'Save to Saved Messages' to save its permanent link!"
+    "⏳ Auto-delete keeps the channel clean.\n"
+    "Please download or save this file before the timer expires!"
 )
 
 QUALITY_OPTIONS = ("480p", "720p", "1080p", "2160p")
@@ -453,13 +452,6 @@ async def safe_edit_or_replace(
         )
         await safe_delete(message)
         return new_msg
-
-
-def build_share_saved_url(title: str, size: str, file_id: str, bot_username: str) -> str:
-    """Build Telegram Share URL opening the share sheet (Saved Messages appears at top)."""
-    deep_link = f"https://t.me/{bot_username}?start=file_{file_id}"
-    share_text = f"🎬 {str(title or 'Movie')[:60]} ({size})"
-    return f"https://t.me/share/url?url={quote(deep_link, safe='')}&text={quote(share_text, safe='')}"
 
 
 async def _ensure_user_doc(user):

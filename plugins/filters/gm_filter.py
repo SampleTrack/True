@@ -22,7 +22,6 @@ from utils import (
     build_filter_rows,
     build_home_screen,
     build_live_stats_text,
-    build_share_saved_url,
     check_verification,
     generate_file_buttons,
     get_bot_setting,
@@ -143,7 +142,6 @@ async def deliver_file(client, query, file_id, ident):
                 delay=delay_min,
                 source=safe_chat_title,
             )[:1024]
-            share_url = build_share_saved_url(title, size, file_id, temp.U_NAME)
             file_send = await client.send_cached_media(
                 chat_id=FILE_CHANNEL,
                 file_id=file_id,
@@ -151,13 +149,12 @@ async def deliver_file(client, query, file_id, ident):
                 protect_content=is_protected,
                 parse_mode=enums.ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("📤 Save to Saved Messages", url=share_url)],
                     [InlineKeyboardButton("📢 Updates", url=UPDATE_CHANNEL), InlineKeyboardButton("⏳ Why Auto-Delete?", callback_data="delinfo")],
                 ]),
             )
             info_markup = InlineKeyboardMarkup([
                 [InlineKeyboardButton('📥 Download Link', url=file_send.link)],
-                [InlineKeyboardButton("📤 Save to Saved Messages", url=share_url), InlineKeyboardButton("⚠️ Help", url=FILE_FORWARD)],
+                [InlineKeyboardButton("⚠️ Help", url=FILE_FORWARD)],
             ])
             try:
                 info_msg = await query.message.reply_text(

@@ -114,12 +114,12 @@ Hey {}!
 📂 <b>Name:</b> <code>{}</code>
 💾 <b>Size:</b> <code>{}</code>
 <b>┗━━━━━━━━━━━━━━━━━━┛</b>
-<i>Tap below to download or save a copy in your PM.</i>"""
+<i>Tap below to download before auto-delete.</i>"""
 
     CHANNEL_CAP = """<b>📂 {title}</b>
 <b>💾 Size:</b> <code>{size}</code> · <b>Requested by:</b> {mention}
 
-⏳ <b>Auto-deletes in {delay} min</b> — <b>forward</b> this file to <b>Saved Messages</b> to keep the video, or tap <b>Save to Saved Messages</b> to save its link.
+⏳ <b>Auto-deletes in {delay} min</b>
 
 <i>© {source}</i>"""
 

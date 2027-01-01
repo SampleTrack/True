@@ -66,7 +66,7 @@ SPELL_CHECK_REPLY = is_enabled(environ.get("SPELL_CHECK_REPLY"), True)
 PROTECT_CONTENT = is_enabled(environ.get('PROTECT_CONTENT'), False)
 AUTO_DELETE = is_enabled(environ.get('AUTO_DELETE'), False)
 
-BOT_VERSION = "6.4.1"
+BOT_VERSION = "6.4.2"
 
 LOG_STR = f"v{BOT_VERSION} Boot Configurations:\n"
 LOG_STR += f"P_TTI_SHOW_OFF={P_TTI_SHOW_OFF} | SINGLE_BUTTON={SINGLE_BUTTON} | PM_FILTER_ON={PM_FILTER_ON}\n"

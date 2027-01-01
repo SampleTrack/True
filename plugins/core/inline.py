@@ -54,7 +54,7 @@ def _build_article_fallback(files, reply_markup):
             f"<b>💾 Size:</b> <code>{size}</code> · <b>Type:</b> <code>{file.file_type or 'file'}</code>"
         )
         btn = InlineKeyboardMarkup([
-            [InlineKeyboardButton("📥 Save to My PM", url=f"https://t.me/{temp.U_NAME}?start=file_{file.file_id}")],
+            [InlineKeyboardButton("📥 Get File", url=f"https://t.me/{temp.U_NAME}?start=file_{file.file_id}")],
             *reply_markup.inline_keyboard,
         ])
         articles.append(

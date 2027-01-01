@@ -11,7 +11,7 @@ from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMa
 from Script import script
 from database.ia_filterdb import delete_file_by_id, get_file_details, get_search_results
 from database.users_chats_db import db
-from info import ADMINS, AUTH_CHANNEL, BOT_VERSION, FILE_CHANNEL, FILE_FORWARD, HOW_TO_VERIFY, IS_VERIFY, UPDATE_CHANNEL
+from info import ADMINS, AUTH_CHANNEL, BOT_VERSION, FILE_CHANNEL, FILE_FORWARD, HOW_TO_VERIFY, IS_VERIFY
 from plugins.admin.dbclean import _build_report
 from plugins.core.commands import build_recent_payload, build_top_payload
 from utils import (
@@ -23,6 +23,7 @@ from utils import (
     build_home_screen,
     build_live_stats_text,
     check_verification,
+    deliver_to_file_channel,
     generate_file_buttons,
     get_bot_setting,
     get_size,
@@ -128,35 +129,39 @@ async def deliver_file(client, query, file_id, ident):
     if get_bot_setting('P_TTI_SHOW_OFF', False):
         return await query.answer(url=f"https://t.me/{temp.U_NAME}?start={ident}_{file_id}")
 
+    if not FILE_CHANNEL:
+        return await query.answer("File delivery channel is not configured. Files are never sent in bot PM.", show_alert=True)
+
     is_protected = ident in ("filep", "checksubp") or bool(get_bot_setting('PROTECT_CONTENT', False))
     safe_title = html.escape(str(title))
-    safe_chat_title = html.escape(str(query.message.chat.title or temp.B_NAME))
-    delay_min = _gm_delay_min()
+    chat_title = str(query.message.chat.title or temp.B_NAME or "Bot")
 
     try:
-        if FILE_CHANNEL:
-            file_cap = script.CHANNEL_CAP.format(
-                title=safe_title,
-                size=size,
-                mention=query.from_user.mention,
-                delay=delay_min,
-                source=safe_chat_title,
-            )[:1024]
-            file_send = await client.send_cached_media(
-                chat_id=FILE_CHANNEL,
-                file_id=file_id,
-                caption=file_cap,
-                protect_content=is_protected,
+        file_send = await deliver_to_file_channel(
+            client,
+            file_id=file_id,
+            title=title,
+            size=size,
+            user_mention=query.from_user.mention,
+            source_name=chat_title,
+            protect_content=is_protected,
+        )
+        info_markup = InlineKeyboardMarkup([
+            [InlineKeyboardButton('📥 Download Link', url=file_send.link)],
+            [InlineKeyboardButton("⚠️ Help", url=FILE_FORWARD)],
+        ])
+        try:
+            info_msg = await query.message.reply_text(
+                script.FILE_MSG.format(query.from_user.mention, safe_title, size),
                 parse_mode=enums.ParseMode.HTML,
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("📢 Updates", url=UPDATE_CHANNEL), InlineKeyboardButton("⏳ Why Auto-Delete?", callback_data="delinfo")],
-                ]),
+                reply_markup=info_markup,
             )
-            info_markup = InlineKeyboardMarkup([
-                [InlineKeyboardButton('📥 Download Link', url=file_send.link)],
-                [InlineKeyboardButton("⚠️ Help", url=FILE_FORWARD)],
-            ])
-            try:
+            await query.answer('File ready!')
+            if get_bot_setting('AUTO_DELETE', False):
+                asyncio.create_task(safe_delete(info_msg, _gm_delay()))
+        except SlowmodeWait as e:
+            if e.value <= 5:
+                await asyncio.sleep(e.value)
                 info_msg = await query.message.reply_text(
                     script.FILE_MSG.format(query.from_user.mention, safe_title, size),
                     parse_mode=enums.ParseMode.HTML,
@@ -165,41 +170,18 @@ async def deliver_file(client, query, file_id, ident):
                 await query.answer('File ready!')
                 if get_bot_setting('AUTO_DELETE', False):
                     asyncio.create_task(safe_delete(info_msg, _gm_delay()))
-            except SlowmodeWait as e:
-                if e.value <= 5:
-                    await asyncio.sleep(e.value)
-                    info_msg = await query.message.reply_text(
-                        script.FILE_MSG.format(query.from_user.mention, safe_title, size),
-                        parse_mode=enums.ParseMode.HTML,
-                        reply_markup=info_markup,
-                    )
-                    await query.answer('File ready!')
-                    if get_bot_setting('AUTO_DELETE', False):
-                        asyncio.create_task(safe_delete(info_msg, _gm_delay()))
-                else:
-                    await query.answer(url=file_send.link)
-            if get_bot_setting('AUTO_DELETE', False):
-                asyncio.create_task(safe_delete(file_send, _gm_delay()))
-        else:
-            file_cap = script.FILE_MSG.format(query.from_user.mention, safe_title, size)[:1024]
-            await client.send_cached_media(
-                chat_id=query.from_user.id,
-                file_id=file_id,
-                caption=file_cap,
-                protect_content=is_protected,
-                parse_mode=enums.ParseMode.HTML,
-            )
-            await query.answer('File sent to your PM!')
+            else:
+                await query.answer(url=file_send.link)
     except BadRequest as e:
         err_up = str(e).upper()
         if "FILE_ID_INVALID" in err_up or "MEDIA_EMPTY" in err_up:
             await delete_file_by_id(file_id)
             return await query.answer("File unavailable & removed from index.", show_alert=True)
-        await query.answer(url=f"https://t.me/{temp.U_NAME}?start={ident}_{file_id}")
+        await query.answer("Unable to deliver file right now. Please try again.", show_alert=True)
     except (UserIsBlocked, PeerIdInvalid):
         await query.answer('Start/unblock the bot in PM first!', show_alert=True)
     except Exception:
-        await query.answer(url=f"https://t.me/{temp.U_NAME}?start={ident}_{file_id}")
+        await query.answer("Unable to deliver file right now. Please try again.", show_alert=True)
 
 
 @Client.on_message(filters.group & filters.incoming & ~filters.service & ~filters.command(_BYPASS_COMMANDS), group=1)

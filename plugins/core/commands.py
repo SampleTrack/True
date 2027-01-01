@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import html
 import logging
@@ -27,6 +28,8 @@ from info import (
     AUTH_CHANNEL,
     BOT_VERSION,
     CHANNELS,
+    FILE_CHANNEL,
+    FILE_FORWARD,
     HOW_TO_VERIFY,
     IS_VERIFY,
     LOG_CHANNEL,
@@ -43,7 +46,7 @@ from utils import (
     build_live_stats_text,
     check_token,
     check_verification,
-    format_media_caption,
+    deliver_to_file_channel,
     get_bot_setting,
     get_force_sub_link,
     get_size,
@@ -52,6 +55,7 @@ from utils import (
     get_verify_status,
     is_maintenance_active,
     is_subscribed,
+    safe_delete,
     temp,
     verify_user,
 )
@@ -343,45 +347,89 @@ async def start(client, message):
             await message.reply("Please start me in private chat first to verify your account.")
         return
 
+    if not FILE_CHANNEL:
+        return await message.reply("⚠️ File delivery channel is not configured. Files are never sent in bot PM.")
+
+    delay_sec = max(1, int(get_bot_setting('DELETE_DELAY_MIN', 10) or 10)) * 60
     files_ = await get_file_details(file_id)
     if not files_:
         try:
             decoded_data = (base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))).decode("ascii")
             dec_pre, decoded_file_id = decoded_data.split("_", 1)
-            msg = await client.send_cached_media(
-                chat_id=message.from_user.id,
+            file_send = await deliver_to_file_channel(
+                client,
                 file_id=decoded_file_id,
+                title="File",
+                size="N/A",
+                user_mention=message.from_user.mention,
+                source_name=temp.B_NAME or "Bot",
                 protect_content=(dec_pre == 'filep') or live_protect,
             )
-            media = getattr(msg, msg.media.value, None) if msg.media else None
+            media = getattr(file_send, file_send.media.value, None) if file_send and file_send.media else None
+            title = getattr(media, 'file_name', 'File') if media else 'File'
+            size = get_size(getattr(media, 'file_size', 0)) if media else 'N/A'
             if media:
-                title = getattr(media, 'file_name', 'File')
-                size = get_size(getattr(media, 'file_size', 0))
-                await msg.edit_caption(format_media_caption(title, size, f"<code>{html.escape(str(title))}</code>"), parse_mode=enums.ParseMode.HTML)
+                try:
+                    await file_send.edit_caption(
+                        script.CHANNEL_CAP.format(
+                            title=html.escape(str(title)),
+                            size=size,
+                            mention=message.from_user.mention,
+                            delay=delay_sec // 60,
+                            source=html.escape(temp.B_NAME or "Bot"),
+                        )[:1024],
+                        parse_mode=enums.ParseMode.HTML,
+                    )
+                except Exception:
+                    pass
+            info_msg = await message.reply_text(
+                script.FILE_MSG.format(message.from_user.mention, html.escape(str(title)), size),
+                parse_mode=enums.ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton('📥 Download Link', url=file_send.link)],
+                    [InlineKeyboardButton("⚠️ Help", url=FILE_FORWARD)],
+                ]),
+            )
+            if get_bot_setting('AUTO_DELETE', False):
+                asyncio.create_task(safe_delete(info_msg, delay_sec))
             return
         except (UserIsBlocked, PeerIdInvalid):
-            return await message.reply("Please start me in private chat first to receive files.")
+            return await message.reply("Please start me in private chat first to receive links.")
         except Exception:
             return await message.reply('No such file exists.')
 
     f = files_[0]
-    f_caption = format_media_caption(f.file_name, get_size(f.file_size), f.caption)
+    size = get_size(f.file_size)
+    safe_title = html.escape(str(f.file_name))
     try:
-        await client.send_cached_media(
-            chat_id=message.from_user.id,
+        file_send = await deliver_to_file_channel(
+            client,
             file_id=file_id,
-            caption=f_caption,
+            title=f.file_name,
+            size=size,
+            user_mention=message.from_user.mention,
+            source_name=temp.B_NAME or "Bot",
             protect_content=live_protect,
-            parse_mode=enums.ParseMode.HTML,
         )
+        info_msg = await message.reply_text(
+            script.FILE_MSG.format(message.from_user.mention, safe_title, size),
+            parse_mode=enums.ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton('📥 Download Link', url=file_send.link)],
+                [InlineKeyboardButton("⚠️ Help", url=FILE_FORWARD)],
+            ]),
+        )
+        if get_bot_setting('AUTO_DELETE', False):
+            asyncio.create_task(safe_delete(info_msg, delay_sec))
     except BadRequest as e:
         err_up = str(e).upper()
         if "FILE_ID_INVALID" in err_up or "MEDIA_EMPTY" in err_up:
             await delete_file_by_id(file_id)
             return await message.reply("This file is no longer available and was removed from the index.")
-        logger.warning(f"Failed sending file {file_id}: {e}")
+        logger.warning(f"Failed sending file {file_id} to FILE_CHANNEL: {e}")
+        await message.reply("Unable to deliver file right now. Please try again shortly.")
     except (UserIsBlocked, PeerIdInvalid):
-        await message.reply("Please start me in private chat first to receive files.")
+        await message.reply("Please start me in private chat first to receive links.")
 
 
 @Client.on_message(filters.command("verification") & filters.private)

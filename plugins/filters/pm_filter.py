@@ -19,13 +19,13 @@ from info import (
     IS_VERIFY,
     PM_FILTER_ON,
     PROTECT_CONTENT,
-    UPDATE_CHANNEL,
 )
 from utils import (
     DEL_INFO_ALERT,
     TTLCache,
     build_filter_rows,
     check_verification,
+    deliver_to_file_channel,
     generate_file_buttons,
     get_bot_setting,
     get_size,
@@ -261,54 +261,37 @@ async def pm_file_delivery(client, query):
             asyncio.create_task(safe_delete(verify_msg, _pm_delay()))
         return await query.answer("Verification required! Check PM.", show_alert=True)
 
+    if not FILE_CHANNEL:
+        return await query.answer("File delivery channel is not configured. Files are never sent in bot PM.", show_alert=True)
+
     protect = bool(get_bot_setting('PROTECT_CONTENT', PROTECT_CONTENT))
-    delay_min = _pm_delay_min()
     try:
-        if FILE_CHANNEL:
-            file_cap = script.CHANNEL_CAP.format(
-                title=safe_title,
-                size=size,
-                mention=query.from_user.mention,
-                delay=delay_min,
-                source=html.escape(temp.B_NAME or "Bot"),
-            )[:1024]
-            file_send = await client.send_cached_media(
-                chat_id=FILE_CHANNEL,
-                file_id=file_id,
-                caption=file_cap,
-                protect_content=protect,
-                parse_mode=enums.ParseMode.HTML,
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("📢 Updates", url=UPDATE_CHANNEL), InlineKeyboardButton("⏳ Why Auto-Delete?", callback_data="delinfo")],
-                ]),
-            )
-            info_msg = await query.message.reply_text(
-                script.FILE_MSG.format(query.from_user.mention, safe_title, size),
-                parse_mode=enums.ParseMode.HTML,
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton('📥 Download Link', url=file_send.link)],
-                    [InlineKeyboardButton("⚠️ Help", url=FILE_FORWARD)],
-                ]),
-            )
-            await query.answer('File ready!')
-            if get_bot_setting('AUTO_DELETE', False):
-                asyncio.create_task(safe_delete(info_msg, _pm_delay()))
-                asyncio.create_task(safe_delete(file_send, _pm_delay()))
-        else:
-            await client.send_cached_media(
-                chat_id=user_id,
-                file_id=file_id,
-                caption=f"<b>📂 {safe_title}</b>\n<b>💾 Size:</b> <code>{size}</code>"[:1024],
-                protect_content=protect,
-                parse_mode=enums.ParseMode.HTML,
-            )
-            await query.answer('Sent to your PM!')
+        file_send = await deliver_to_file_channel(
+            client,
+            file_id=file_id,
+            title=f.file_name,
+            size=size,
+            user_mention=query.from_user.mention,
+            source_name=temp.B_NAME or "Bot",
+            protect_content=protect,
+        )
+        info_msg = await query.message.reply_text(
+            script.FILE_MSG.format(query.from_user.mention, safe_title, size),
+            parse_mode=enums.ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton('📥 Download Link', url=file_send.link)],
+                [InlineKeyboardButton("⚠️ Help", url=FILE_FORWARD)],
+            ]),
+        )
+        await query.answer('File ready!')
+        if get_bot_setting('AUTO_DELETE', False):
+            asyncio.create_task(safe_delete(info_msg, _pm_delay()))
     except BadRequest as e:
         err_up = str(e).upper()
         if "FILE_ID_INVALID" in err_up or "MEDIA_EMPTY" in err_up:
             await delete_file_by_id(file_id)
             return await query.answer("File unavailable & removed from index.", show_alert=True)
-        await query.answer(url=f"https://t.me/{temp.U_NAME}?start=pm_{file_id}")
+        await query.answer("Unable to deliver file right now. Please try again.", show_alert=True)
     except (UserIsBlocked, PeerIdInvalid):
         await query.answer('Please unblock the bot first.', show_alert=True)
 

@@ -1,4 +1,4 @@
-# 🎬 True (v6.4.2) — Telegram File Search Bot
+# 🎬 True (v6.4.3) — Telegram File Search Bot
 
 A high-speed Telegram bot that indexes media files from channels and delivers them on demand — with multi-stage ranked search, collapsible Quality/Language filters, instant inline results, force-subscribe, restart-safe verification tokens, automated promotions, unified group management, and MongoDB cleanup controls.
 
@@ -15,7 +15,7 @@ A high-speed Telegram bot that indexes media files from channels and delivers th
 - 🔐 **Force-subscribe & restart-safe verification** — cached invite link + 12-hour tokens persisted in MongoDB
 - 🧹 **Cleanup suite** — `/dbclean` (size buckets + Clean All Junk), `/noaudio` (12h resumable scan), `/cleangroup`, `/cleanpm`
 - 📊 **Accurate `/stats`, `/recent`, `/top` & daily reports** sent to `LOG_CHANNEL` at 23:59 IST
-- ⏳ **Auto-delete protection** — dynamic countdown notice in `FILE_CHANNEL` captions and **Why Auto-Delete?** alert popup
+- ⏳ **`FILE_CHANNEL`-only delivery & auto-delete** — indexed files are never sent in bot PM (always routed via `FILE_CHANNEL` with countdown notice and **Why Auto-Delete?** alert popup)
 - 🌐 **Aiohttp health server** (`/` and `/health`) — returns live version, repo, branch, commit, and uptime for Render
 
 ---
@@ -24,7 +24,7 @@ A high-speed Telegram bot that indexes media files from channels and delivers th
 
 ```text
 ├── bot.py                   # Entry point, web server, startup analytics & daily reports
-├── info.py                  # Env configuration & centralized BOT_VERSION ("6.4.2")
+├── info.py                  # Env configuration & centralized BOT_VERSION ("6.4.3")
 ├── Script.py                # Modern boxed HTML UI/UX templates
 ├── utils.py                 # TTLCache, query parser, filters, analytics, settings & helpers
 ├── requirements.txt         # Lean Python 3.13 / Render-safe dependencies

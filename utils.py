@@ -25,6 +25,7 @@ from info import (
     BOT_VERSION,
     CHANNELS,
     CUSTOM_FILE_CAPTION,
+    FILE_CHANNEL,
     LOG_CHANNEL,
     SUPPORT_CHAT,
     UPDATE_CHANNEL,
@@ -452,6 +453,43 @@ async def safe_edit_or_replace(
         )
         await safe_delete(message)
         return new_msg
+
+
+async def deliver_to_file_channel(
+    client,
+    file_id: str,
+    title: str,
+    size: str,
+    user_mention: str,
+    source_name: str,
+    protect_content: bool = False,
+):
+    """Hard guardrail: send indexed media ONLY to FILE_CHANNEL (never to bot PM)."""
+    if not FILE_CHANNEL:
+        return None
+    delay_min = max(1, int(get_bot_setting('DELETE_DELAY_MIN', 10) or 10))
+    safe_title = html.escape(str(title or "File"))
+    safe_source = html.escape(str(source_name or temp.B_NAME or "Bot"))
+    file_cap = script.CHANNEL_CAP.format(
+        title=safe_title,
+        size=size,
+        mention=user_mention,
+        delay=delay_min,
+        source=safe_source,
+    )[:1024]
+    file_send = await client.send_cached_media(
+        chat_id=FILE_CHANNEL,
+        file_id=file_id,
+        caption=file_cap,
+        protect_content=protect_content,
+        parse_mode=enums.ParseMode.HTML,
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("📢 Updates", url=UPDATE_CHANNEL), InlineKeyboardButton("⏳ Why Auto-Delete?", callback_data="delinfo")],
+        ]),
+    )
+    if get_bot_setting('AUTO_DELETE', False):
+        asyncio.create_task(safe_delete(file_send, delay_min * 60))
+    return file_send
 
 
 async def _ensure_user_doc(user):

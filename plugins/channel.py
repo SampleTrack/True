@@ -29,7 +29,7 @@ _TG_POST_LINK_RE = re.compile(
 _RESULT_LABELS = {
     "saved": "✅ Saved to database!",
     "duplicate": "ℹ️ Already in database (duplicate).",
-    "rejected_non_video": "❌ Rejected: Only mobile-playable MP4/M4V videos are allowed.",
+    "rejected_non_video": "❌ Rejected: Only valid video files (.mkv/.mp4, no .mov/.webm/non-videos) are allowed.",
     "rejected_no_audio": "❌ Rejected: Video has no audio track.",
     "unsupported": "❌ Unsupported message (no media found).",
     "error": "❌ Failed to save media.",
@@ -184,7 +184,7 @@ async def pm_media_submission(bot, message):
         ])
         await message.reply_text(
             "<b>📥 Index Shared File?</b>\n"
-            "<i>Will verify MP4/M4V mobile format, audio track, and duplicates before saving.</i>",
+            "<i>Will verify valid video format (.mkv/.mp4), audio track, and duplicates before saving.</i>",
             parse_mode=enums.ParseMode.HTML,
             reply_markup=btn,
             quote=True,

@@ -19,9 +19,9 @@ CATEGORY_LABELS = {
     'duplicates': 'Duplicate Media',
     'lt_100mb': 'Below 100 MB',
     'audio': 'Audio Files',
-    'non_video': 'Non-MP4 / Non-Mobile Videos (.mkv, .mov, .webm, audio, etc.)',
+    'non_video': 'Non-Videos + .mov / .webm',
     'ug_corrupt': 'Corrupt & Duplicate Users/Groups',
-    'all_junk': 'All Junk (Corrupt + Bad Names + Duplicates + Non-MP4/Non-Mobile + Corrupt Users/Groups)',
+    'all_junk': 'All Junk (Corrupt + Bad Names + Duplicates + Non-Videos/.mov/.webm + Corrupt Users/Groups)',
 }
 
 

@@ -63,19 +63,19 @@ BAD_NAME_FILTER = {
     ]
 }
 
-_MOVIE_VIDEO_EXT_RE = r'(mp4|m4v)$'
+_MOVIE_VIDEO_EXT_RE = r'(mkv|mp4|avi|m4v|ts|flv|wmv|mpg|mpeg)$'
 _MOVIE_VIDEO_EXT_PY = re.compile(r'(?:\.| )' + _MOVIE_VIDEO_EXT_RE, re.IGNORECASE)
-_EXCLUDED_VIDEO_EXT_PY = re.compile(r'(?:\.| )(mkv|avi|mov|webm|ts|flv|wmv|mpg|mpeg|3gp|vob)$', re.IGNORECASE)
-_NON_MOBILE_MIME_RE = r'^(audio|image|text)/|video/(x-matroska|matroska|quicktime|webm|x-msvideo|x-flv|mp2t|mpeg|x-ms-wmv)'
+_EXCLUDED_VIDEO_EXT_PY = re.compile(r'(?:\.| )(mov|webm)$', re.IGNORECASE)
+_NON_MOVIE_MIME_RE = r'^(audio|image|text)/|video/(quicktime|webm)'
 
 NON_VIDEO_FILTER = {
     '$or': [
         {'file_type': 'audio'},
-        {'mime_type': {'$regex': _NON_MOBILE_MIME_RE, '$options': 'i'}},
-        {'file_name': {'$regex': r'[\s\.](mkv|avi|mov|webm|ts|flv|wmv|mpg|mpeg|3gp|vob)$', '$options': 'i'}},
+        {'mime_type': {'$regex': _NON_MOVIE_MIME_RE, '$options': 'i'}},
+        {'file_name': {'$regex': r'[\s\.](mov|webm)$', '$options': 'i'}},
         {
             'file_type': 'document',
-            'mime_type': {'$not': {'$regex': r'^video/(mp4|x-m4v)$', '$options': 'i'}},
+            'mime_type': {'$not': {'$regex': r'^video/', '$options': 'i'}},
             'file_name': {'$not': {'$regex': _MOVIE_VIDEO_EXT_RE, '$options': 'i'}},
         },
     ]
@@ -181,20 +181,20 @@ def is_valid_media_record(file_name: str, file_size, file_type) -> bool:
 
 
 def is_allowed_video_media(file_name: str, file_size, file_type: str, mime_type: str = None) -> bool:
-    """Return True only for Telegram-playable mobile video formats (MP4/M4V)."""
+    """Return True for valid video files (including .mkv/.mp4 docs); rejects non-videos, .mov, and .webm."""
     if not is_valid_media_record(file_name, file_size, file_type):
         return False
     if file_type == 'audio':
         return False
     mime = (mime_type or '').lower().strip()
-    if mime and re.match(_NON_MOBILE_MIME_RE, mime, re.IGNORECASE):
+    if mime and re.match(_NON_MOVIE_MIME_RE, mime, re.IGNORECASE):
         return False
     if _EXCLUDED_VIDEO_EXT_PY.search(file_name):
         return False
     if file_type == 'video':
-        return not mime or mime in ('video/mp4', 'video/x-m4v')
+        return True
     if file_type == 'document':
-        if mime in ('video/mp4', 'video/x-m4v'):
+        if mime.startswith('video/'):
             return True
         return bool(_MOVIE_VIDEO_EXT_PY.search(file_name))
     return False

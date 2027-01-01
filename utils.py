@@ -833,7 +833,6 @@ def build_home_screen(user):
                 InlineKeyboardButton('🩺 Health', callback_data='admin_info'),
             ],
             [
-                InlineKeyboardButton('🧹 DB Clean', callback_data='admin_dbclean'),
                 InlineKeyboardButton('🛠 Commands', callback_data='admin_cmds'),
             ],
             [

@@ -55,12 +55,12 @@ Hey {}, here is everything you can do:
 <b>📥 Indexing &amp; Cleanup</b>
 • <code>/index</code> — Index channel posts (with strict checks)
 • <code>/delete</code> — Delete replied file from DB
-• <code>/dbclean</code> — Size buckets, non-media &amp; junk cleanup
-• <code>/noaudio [limit|overnight|reset]</code> — 12h resumable no-audio scan
-• <code>/cleanpm</code> — Purge bot PM (up to 48h)
+• <code>/purgepm</code> — Purge bot PM (day 1 → now; 48h Telegram limit)
 
-<b>👥 Group Suite (all in one)</b>
-• <code>/cleangroup</code> / <code>/purge</code> — Group, PM remote &amp; channel purge
+<b>👥 Group &amp; Channel Suite (all in one)</b>
+• <code>/purge</code> — Group purge (day 1 → now, or reply → now)
+• <code>/purgechat &lt;chat_id&gt;</code> — Remote group/chat purge via bot PM
+• <code>/purgechannel [channel_id]</code> — Purge channel (in channel or via PM)
 • <code>/ban</code> · <code>/tban</code> · <code>/unban</code> — Group ban (PM: bot DB ban)
 • <code>/mute</code> · <code>/tmute</code> · <code>/unmute</code> — Restrict or restore member
 • <code>/pin</code> · <code>/unpin</code> — Pin or unpin replied message

@@ -17,7 +17,6 @@ from utils import (
     get_bot_setting,
     get_size,
     refresh_bot_settings,
-    safe_delete,
     safe_edit_or_replace,
     set_bot_setting,
     temp,
@@ -25,7 +24,6 @@ from utils import (
 
 logger = logging.getLogger(__name__)
 
-PM_PURGE_STOP = set()
 _PENDING_FILES = []
 _NOTIFY_EVENT: Optional[asyncio.Event] = None
 _PROMO_TASK: Optional[asyncio.Task] = None
@@ -317,122 +315,3 @@ async def del_promo_command(client, message):
         await message.reply("✅ Custom promo text deleted.")
     else:
         await message.reply("❌ Invalid promo number.")
-
-
-# --- ADMIN PM PURGE (/cleanpm) ---
-
-async def _run_pm_purge(client: Client, chat_id: int, start_id: int, end_id: int, status_msg):
-    PM_PURGE_STOP.discard(chat_id)
-    deleted_total = 0
-    note = None
-    current_end = end_id
-    stop_markup = InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Stop", callback_data=f"pmpurge#stop#{chat_id}")]])
-
-    while current_end >= start_id:
-        if chat_id in PM_PURGE_STOP:
-            PM_PURGE_STOP.discard(chat_id)
-            try:
-                await status_msg.edit_text(
-                    f"🛑 PM cleanup stopped. Deleted <code>{deleted_total:,}</code> messages.",
-                    parse_mode=enums.ParseMode.HTML,
-                )
-                asyncio.create_task(safe_delete(status_msg, 6))
-            except Exception:
-                pass
-            return
-
-        batch_start = max(start_id, current_end - 99)
-        ids = [mid for mid in range(batch_start, current_end + 1) if mid != status_msg.id]
-        if ids:
-            try:
-                res = await client.delete_messages(chat_id, ids)
-                deleted_total += res if isinstance(res, int) else len(ids)
-            except FloodWait as e:
-                await asyncio.sleep(e.value)
-                continue
-            except Exception as e:
-                # Fall back to 10-ID sub-batches so <48h messages near the 48h cutoff still get removed
-                hit_wall = False
-                for sub_end in range(current_end, batch_start - 1, -10):
-                    sub_ids = [mid for mid in range(max(batch_start, sub_end - 9), sub_end + 1) if mid != status_msg.id]
-                    if not sub_ids:
-                        continue
-                    try:
-                        sub_res = await client.delete_messages(chat_id, sub_ids)
-                        deleted_total += sub_res if isinstance(sub_res, int) else len(sub_ids)
-                    except FloodWait as fe:
-                        await asyncio.sleep(fe.value)
-                    except Exception:
-                        hit_wall = True
-                        break
-                    await asyncio.sleep(0.05)
-                if hit_wall:
-                    note = "Telegram restricts bots from deleting PM messages older than 48 hours."
-                    logger.debug(f"/cleanpm stopped at {batch_start}: {e}")
-                    break
-
-        current_end = batch_start - 1
-        if (end_id - current_end) % 500 == 0 and current_end >= start_id:
-            try:
-                await status_msg.edit_text(
-                    f"🧹 Cleaning PM...\n• Deleted: <code>{deleted_total:,}</code>\n• Remaining IDs: <code>{current_end:,}</code>",
-                    parse_mode=enums.ParseMode.HTML,
-                    reply_markup=stop_markup,
-                )
-            except Exception:
-                pass
-        await asyncio.sleep(0.2)
-
-    summary = f"✅ <b>PM cleaned!</b>\n• Deleted: <code>{deleted_total:,}</code>"
-    if note:
-        summary += f"\nℹ️ <i>{note}</i>"
-    try:
-        await status_msg.edit_text(summary, parse_mode=enums.ParseMode.HTML)
-        asyncio.create_task(safe_delete(status_msg, 8))
-    except Exception:
-        pass
-
-
-@Client.on_message(filters.command(['cleanpm', 'purgepm']) & filters.private & filters.user(ADMINS))
-async def clean_pm_command(client, message):
-    if message.reply_to_message:
-        status_msg = await message.reply_text("🧹 Cleaning PM messages...")
-        await _run_pm_purge(client, message.chat.id, message.reply_to_message.id, message.id, status_msg)
-        return
-
-    last_500 = max(1, message.id - 500)
-    btn = InlineKeyboardMarkup([
-        [InlineKeyboardButton("🗑 Clean 1 → Latest", callback_data=f"pmpurge#run#1#{message.id}")],
-        [InlineKeyboardButton("🧹 Clean Last 500 Msgs", callback_data=f"pmpurge#run#{last_500}#{message.id}")],
-        [InlineKeyboardButton("❌ Cancel", callback_data="pmpurge#cancel#0")],
-    ])
-    await message.reply_text(
-        "<b>🧹 Clean Bot PM Messages</b>\n\n"
-        "Choose range to purge (note: Telegram only allows bots to delete PM messages up to 48 hours old):",
-        parse_mode=enums.ParseMode.HTML,
-        reply_markup=btn,
-    )
-
-
-@Client.on_callback_query(filters.regex(r"^pmpurge#") & filters.user(ADMINS))
-async def clean_pm_callback(client, query):
-    parts = query.data.split("#")
-    action = parts[1] if len(parts) > 1 else ""
-
-    if action == "cancel":
-        await safe_delete(query.message)
-        return await query.answer("Cancelled.")
-
-    if action == "stop" and len(parts) >= 3:
-        PM_PURGE_STOP.add(int(parts[2]))
-        return await query.answer("Stopping PM cleanup...")
-
-    if action == "run" and len(parts) == 4:
-        start_id, end_id = int(parts[2]), int(parts[3])
-        await query.answer("Cleaning PM...")
-        await query.message.edit_text(
-            f"🧹 Cleaning PM messages <code>{start_id:,}</code> → <code>{end_id:,}</code>...",
-            parse_mode=enums.ParseMode.HTML,
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Stop", callback_data=f"pmpurge#stop#{query.message.chat.id}")]]),
-        )
-        await _run_pm_purge(client, query.message.chat.id, start_id, end_id, query.message)

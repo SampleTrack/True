@@ -11,7 +11,6 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from database.ia_filterdb import is_allowed_video_media, save_file, unpack_new_file_id
 from info import ADMINS, CHANNELS, LOG_CHANNEL
 from plugins.admin.automation import queue_new_file_notify
-from plugins.admin.noaudio import check_file_has_audio
 from utils import TTLCache, is_maintenance_active, safe_delete, temp
 
 logger = logging.getLogger(__name__)
@@ -30,7 +29,6 @@ _RESULT_LABELS = {
     "saved": "✅ Saved to database!",
     "duplicate": "ℹ️ Already in database (duplicate).",
     "rejected_non_video": "❌ Rejected: Non-media files (zip, pdf, images, text, etc.) are not allowed.",
-    "rejected_no_audio": "❌ Rejected: Video has no audio track.",
     "unsupported": "❌ Unsupported message (no media found).",
     "error": "❌ Failed to save media.",
 }
@@ -54,7 +52,7 @@ def parse_channel_post_link(text: str):
 
 
 async def _validate_and_save_media(bot, message):
-    """Extract media from message, enforce all video/audio/metadata criteria, and save to DB."""
+    """Extract media from message, enforce media/metadata criteria, and save to DB."""
     for file_type in ("document", "video", "audio"):
         media = getattr(message, file_type, None)
         if media is not None:
@@ -73,13 +71,6 @@ async def _validate_and_save_media(bot, message):
     if not is_allowed_video_media(clean_name, file_size, file_type, mime_type):
         return "rejected_non_video"
 
-    is_video_stream = file_type == "video" or (mime_type or "").lower().startswith("video/")
-    if is_video_stream:
-        has_audio = await check_file_has_audio(bot, media.file_id, raw_name)
-        if has_audio is False:
-            logger.info(f"Skipped no-audio video during indexing: {raw_name!r}")
-            return "rejected_no_audio"
-
     saved, code = await save_file(media, skip_criteria=True)
     if saved:
         file_id = unpack_new_file_id(media.file_id)
@@ -96,7 +87,6 @@ async def _run_batch_index(bot, status_msg, chat_id, start_id: int, last_msg_id:
         "saved": 0,
         "duplicate": 0,
         "rejected_non_video": 0,
-        "rejected_no_audio": 0,
         "unsupported": 0,
         "error": 0,
     }
@@ -124,7 +114,7 @@ async def _run_batch_index(bot, status_msg, chat_id, start_id: int, last_msg_id:
                             f"📥 <b>Indexing in Progress...</b>\n"
                             f"• Scanned: <code>{counts['total']:,}</code> / <code>{last_msg_id - start_id + 1:,}</code>\n"
                             f"• Saved: <code>{counts['saved']:,}</code> | Dup: <code>{counts['duplicate']:,}</code>\n"
-                            f"• Rejected (Non-Media): <code>{counts['rejected_non_video']:,}</code> | No-Audio: <code>{counts['rejected_no_audio']:,}</code>",
+                            f"• Rejected (Non-Media): <code>{counts['rejected_non_video']:,}</code>",
                             parse_mode=enums.ParseMode.HTML,
                             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Cancel", callback_data="index_cancel")]]),
                         )
@@ -139,7 +129,6 @@ async def _run_batch_index(bot, status_msg, chat_id, start_id: int, last_msg_id:
                 f"• Saved: <code>{counts['saved']:,}</code>\n"
                 f"• Duplicates Skipped: <code>{counts['duplicate']:,}</code>\n"
                 f"• Rejected (Non-Media / Corrupt): <code>{counts['rejected_non_video']:,}</code>\n"
-                f"• Rejected (No Audio): <code>{counts['rejected_no_audio']:,}</code>\n"
                 f"• Empty / Non-Media: <code>{counts['unsupported']:,}</code> | Errors: <code>{counts['error']:,}</code>",
                 parse_mode=enums.ParseMode.HTML,
             )

@@ -12,7 +12,6 @@ from Script import script
 from database.ia_filterdb import delete_file_by_id, get_file_details, get_search_results
 from database.users_chats_db import db
 from info import ADMINS, AUTH_CHANNEL, BOT_VERSION, FILE_CHANNEL, FILE_FORWARD, HOW_TO_VERIFY, IS_VERIFY
-from plugins.admin.dbclean import _build_report
 from plugins.core.commands import build_recent_payload, build_top_payload
 from utils import (
     TTLCache,
@@ -49,8 +48,8 @@ USER_SPAM_CACHE = TTLCache(maxsize=5000, ttl=600)
 
 _BYPASS_COMMANDS = [
     "start", "help", "about", "ping", "id", "recent", "top", "request", "verification",
-    "cleangroup", "purge", "purgegroup", "cleanpm", "purgepm",
-    "stats", "admininfo", "settings", "dbclean", "noaudio", "index",
+    "purge", "purgechat", "purgepm", "purgechannel",
+    "stats", "admininfo", "settings", "index",
     "ban", "tban", "unban", "mute", "tmute", "unmute",
     "pin", "unpin", "inkick", "dkick", "instatus", "ginfo",
     "disable", "enable", "invite", "leave", "users", "chats",
@@ -326,7 +325,7 @@ async def advantage_spoll_choker(bot, query):
 
 
 @Client.on_callback_query(
-    filters.regex(r"^(file|filep|checksub|checksubp)#|^(close_data|pages|start|help|about|user_verify_status|user_recent|user_top|admin_stats|admin_settings|admin_cmds|admin_dbclean|admin_info)$"),
+    filters.regex(r"^(file|filep|checksub|checksubp)#|^(close_data|pages|start|help|about|user_verify_status|user_recent|user_top|admin_stats|admin_settings|admin_cmds|admin_info)$"),
     group=1,
 )
 async def cb_handler(client: Client, query: CallbackQuery):
@@ -372,7 +371,7 @@ async def cb_handler(client: Client, query: CallbackQuery):
         else:
             text = f"<b>❌ Status: Not Verified</b>\n• <b>Expired on:</b> <code>{exp}</code>"
         markup = InlineKeyboardMarkup([[InlineKeyboardButton('🏠 Home', callback_data='start'), InlineKeyboardButton('✖ Close', callback_data='close_data')]])
-    elif query.data in ("admin_stats", "admin_settings", "admin_cmds", "admin_dbclean", "admin_info"):
+    elif query.data in ("admin_stats", "admin_settings", "admin_cmds", "admin_info"):
         if query.from_user.id not in ADMINS:
             return await query.answer("Admins only!", show_alert=True)
         back_btns = [[InlineKeyboardButton('🏠 Admin Hub', callback_data='start'), InlineKeyboardButton('✖ Close', callback_data='close_data')]]
@@ -382,9 +381,6 @@ async def cb_handler(client: Client, query: CallbackQuery):
             text, markup = script.ADMIN_CMDS_TXT.format(version=BOT_VERSION), InlineKeyboardMarkup(back_btns)
         elif query.data == "admin_info":
             text, markup = await build_admin_info_text(), InlineKeyboardMarkup([[InlineKeyboardButton('🔄 Refresh', callback_data='admin_info'), InlineKeyboardButton('🏠 Admin Hub', callback_data='start')]])
-        elif query.data == "admin_dbclean":
-            await query.answer("Scanning database...")
-            text, markup = await _build_report()
         else:
             await query.answer("Fetching stats...")
             text = await build_live_stats_text(force_refresh=True)
@@ -399,7 +395,7 @@ async def cb_handler(client: Client, query: CallbackQuery):
         parse_mode=enums.ParseMode.HTML,
         disable_web_page_preview=True,
     )
-    if query.data not in ("admin_stats", "admin_dbclean"):
+    if query.data != "admin_stats":
         await query.answer()
 
 

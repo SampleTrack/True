@@ -27,8 +27,9 @@ Use the admin controls below to view live stats, bot settings, database cleanup,
 
 • <code>/settings</code> — Live CAPS settings, intervals &amp; maintenance
 • <code>/stats</code> — Files, users, chats &amp; MongoDB storage
-• <code>/dbclean</code> — Size report, junk clean &amp; DB cleanup
-• <code>/noaudio [limit]</code> — Scan &amp; delete videos without audio
+• <code>/dbclean</code> — Size report, non-video/.mov/.webm &amp; junk clean
+• <code>/noaudio [limit|overnight|reset]</code> — Scan &amp; delete no-audio videos
+• <code>/index</code> — Index historical channel posts with criteria checks
 • <code>/cleanpm</code> — Purge bot PM (up to 48h)
 • <code>/cleangroup</code> — Purge group (in-group or <code>/cleangroup &lt;id&gt;</code>)
 • <code>/addpromo</code> / <code>/listpromo</code> / <code>/delpromo</code> — Promos

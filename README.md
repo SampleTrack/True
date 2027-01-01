@@ -1,4 +1,4 @@
-# 🎬 True (v6.0) — Telegram File Search Bot
+# 🎬 True (v6.1.0) — Telegram File Search Bot
 
 A high-speed Telegram bot that indexes media files from channels and delivers them on demand — with ranked inline, group, and PM search, force-subscribe, restart-safe verification tokens, automated promotions, and MongoDB cleanup controls.
 
@@ -122,7 +122,9 @@ python bot.py
 |---------|-------------|
 | `/settings` | Interactive CAPS bot settings, intervals & maintenance panel |
 | `/stats` | Show total files, sizes, users, chats & MongoDB storage |
-| `/dbclean` | Size breakdown, Clean All Junk, and DB category cleanup |
+| `/dbclean` | Size breakdown, Clean All Junk (incl. non-videos/.mov/.webm), and DB cleanup |
+| `/noaudio [limit\|overnight\|reset]` | 12-hour resumable scan & deletion of videos without audio |
+| `/index` | Manually index historical channel posts with full criteria checks |
 | `/cleangroup` | Delete group messages (in-group or `/cleangroup <group_id>`) |
 | `/cleanpm` | Purge bot PM messages (up to 48h Telegram limit) |
 | `/addpromo` / `/listpromo` / `/delpromo` | Manage custom group promo texts |

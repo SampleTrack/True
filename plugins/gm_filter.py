@@ -55,7 +55,7 @@ CLEAN_GROUP_STOP = set()
 _BYPASS_COMMANDS = [
     "start", "help", "about", "ping", "verification",
     "cleangroup", "purge", "purgegroup", "cleanpm", "purgepm",
-    "stats", "settings", "dbclean", "noaudio", "ban", "unban",
+    "stats", "settings", "dbclean", "noaudio", "index", "ban", "unban",
     "disable", "enable", "invite", "leave", "users", "chats",
     "channel", "logs", "delete",
     "broadcast", "pinbroadcast", "grp_broadcast", "pin_grp_broadcast",

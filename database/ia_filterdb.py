@@ -63,6 +63,27 @@ BAD_NAME_FILTER = {
     ]
 }
 
+_MOVIE_VIDEO_EXT_RE = r'(mkv|mp4|avi|m4v|ts|flv|wmv|mpg|mpeg)$'
+_MOVIE_VIDEO_EXT_PY = re.compile(r'(?:\.| )' + _MOVIE_VIDEO_EXT_RE, re.IGNORECASE)
+_EXCLUDED_VIDEO_EXT_PY = re.compile(r'(?:\.| )(mov|webm)$', re.IGNORECASE)
+
+NON_VIDEO_FILTER = {
+    '$or': [
+        {'file_type': 'audio'},
+        {'mime_type': {'$regex': r'^(audio|image|text)/|video/(quicktime|webm)', '$options': 'i'}},
+        {'file_name': {'$regex': r'[\s\.](mov|webm)$', '$options': 'i'}},
+        {
+            'file_type': 'document',
+            'mime_type': {'$not': {'$regex': r'^video/', '$options': 'i'}},
+            'file_name': {'$not': {'$regex': _MOVIE_VIDEO_EXT_RE, '$options': 'i'}},
+        },
+    ]
+}
+
+NO_AUDIO_KEYWORD_FILTER = {
+    'file_name': {'$regex': r'\b(no[ _\-]?audio|without[ _\-]?audio|no[ _\-]?sound|muted?|silent)\b', '$options': 'i'}
+}
+
 _GENERIC_NAME_RE = re.compile(
     r'^(video|document|doc|file|audio|voice|untitled|vid|img|aud|pxl|dji|mov|clip|record|screen[ _-]?recording)[ _\-0-9]*(\.[a-z0-9]{1,5})?$',
     re.IGNORECASE,
@@ -158,18 +179,39 @@ def is_valid_media_record(file_name: str, file_size, file_type) -> bool:
     return True
 
 
-async def save_file(media):
-    """Save file in database, rejecting corrupt, unsearchable, and duplicate files."""
+def is_allowed_video_media(file_name: str, file_size, file_type: str, mime_type: str = None) -> bool:
+    """Return True only for valid movie/series video files (rejects non-videos, .mov, and .webm)."""
+    if not is_valid_media_record(file_name, file_size, file_type):
+        return False
+    if file_type == 'audio':
+        return False
+    mime = (mime_type or '').lower().strip()
+    if mime.startswith(('audio/', 'image/', 'text/')) or mime in ('video/quicktime', 'video/webm'):
+        return False
+    if _EXCLUDED_VIDEO_EXT_PY.search(file_name):
+        return False
+    if file_type == 'video':
+        return True
+    if file_type == 'document':
+        if mime.startswith('video/'):
+            return True
+        return bool(_MOVIE_VIDEO_EXT_PY.search(file_name))
+    return False
+
+
+async def save_file(media, skip_criteria: bool = False):
+    """Save file in database after validating video, name, size, and duplicate criteria."""
     if not getattr(media, 'file_id', None):
         return False, 2
 
     raw_name = media.file_name or (media.caption[:100] if media.caption else None) or ""
-    file_name = re.sub(r"(_|\-|\.|\+)", " ", str(raw_name)).strip()
+    file_name = " ".join(re.sub(r"(_|\-|\.|\+)", " ", str(raw_name)).split())
     file_size = getattr(media, 'file_size', 0)
     file_type = getattr(media, 'file_type', None)
+    mime_type = getattr(media, 'mime_type', None)
 
-    if not is_valid_media_record(file_name, file_size, file_type):
-        logger.warning(f"Skipped corrupt/unsearchable media: name={file_name!r}, size={file_size}, type={file_type}")
+    if not skip_criteria and not is_allowed_video_media(file_name, file_size, file_type, mime_type):
+        logger.warning(f"Rejected non-video/invalid media: name={file_name!r}, size={file_size}, type={file_type}, mime={mime_type}")
         return False, 2
 
     file_id = unpack_new_file_id(media.file_id)
@@ -179,7 +221,8 @@ async def save_file(media):
         logger.warning(f'{raw_name} is already saved in database (duplicate name+size)')
         return False, 0
 
-    raw_caption = media.caption.html if getattr(media, 'caption', None) else None
+    cap_obj = getattr(media, 'caption', None)
+    raw_caption = getattr(cap_obj, 'html', cap_obj) if cap_obj else None
     if raw_caption and len(raw_caption) > 1024:
         raw_caption = raw_caption[:1024]
 
@@ -188,7 +231,7 @@ async def save_file(media):
         'file_name': file_name,
         'file_size': int(file_size),
         'file_type': file_type,
-        'mime_type': getattr(media, 'mime_type', None),
+        'mime_type': mime_type,
         'caption': raw_caption,
     }
 
@@ -442,6 +485,10 @@ async def get_media_audit_stats():
                     {'$match': {'file_type': 'audio'}},
                     {'$group': {'_id': None, 'count': {'$sum': 1}, 'size': {'$sum': {'$ifNull': ['$file_size', 0]}}}},
                 ],
+                'non_video': [
+                    {'$match': NON_VIDEO_FILTER},
+                    {'$group': {'_id': None, 'count': {'$sum': 1}, 'size': {'$sum': {'$ifNull': ['$file_size', 0]}}}},
+                ],
                 'total': [
                     {'$group': {'_id': None, 'count': {'$sum': 1}, 'size': {'$sum': {'$ifNull': ['$file_size', 0]}}}},
                 ],
@@ -467,6 +514,7 @@ async def get_media_audit_stats():
     bucket_map = {item['_id']: item for item in data.get('buckets', [])}
     total_info = (data.get('total') or [{}])[0]
     audio_info = (data.get('audio') or [{}])[0]
+    nv_info = (data.get('non_video') or [{}])[0]
 
     return {
         'total_count': total_info.get('count', 0),
@@ -484,6 +532,8 @@ async def get_media_audit_stats():
         'bad_name_count': (data.get('bad_name') or [{}])[0].get('count', 0),
         'audio_count': audio_info.get('count', 0),
         'audio_size': audio_info.get('size', 0),
+        'non_video_count': nv_info.get('count', 0),
+        'non_video_size': nv_info.get('size', 0),
         'duplicate_count': dup_count,
     }
 
@@ -499,6 +549,8 @@ async def get_media_sample(category: str, limit: int = 200):
         docs = await col.find({'file_size': {'$lt': 100 * MB}}, {'file_name': 1, 'file_size': 1, 'file_type': 1}).limit(limit).to_list(length=limit)
     elif category == 'audio':
         docs = await col.find({'file_type': 'audio'}, {'file_name': 1, 'file_size': 1, 'file_type': 1}).limit(limit).to_list(length=limit)
+    elif category == 'non_video':
+        docs = await col.find(NON_VIDEO_FILTER, {'file_name': 1, 'file_size': 1, 'file_type': 1}).limit(limit).to_list(length=limit)
     elif category == 'duplicates':
         try:
             pipeline = [
@@ -530,6 +582,9 @@ async def delete_media_category(category: str) -> int:
         deleted = res.deleted_count
     elif category == 'audio':
         res = await col.delete_many({'file_type': 'audio'})
+        deleted = res.deleted_count
+    elif category == 'non_video':
+        res = await col.delete_many(NON_VIDEO_FILTER)
         deleted = res.deleted_count
     elif category == 'duplicates':
         try:

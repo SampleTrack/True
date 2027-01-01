@@ -493,5 +493,36 @@ class Database:
             upsert=True,
         )
 
+    async def get_noaudio_state(self) -> dict:
+        """Return persisted overnight /noaudio scan checkpoint."""
+        doc = await self.bot_cfg.find_one({'_id': 'NOAUDIO_SCAN_STATE'})
+        if not doc:
+            return {'last_id': None, 'scanned': 0, 'skipped': 0, 'found': []}
+        return {
+            'last_id': doc.get('last_id'),
+            'scanned': int(doc.get('scanned', 0)),
+            'skipped': int(doc.get('skipped', 0)),
+            'found': list(doc.get('found', [])),
+        }
+
+    async def save_noaudio_state(self, last_id, scanned: int, skipped: int, found: list):
+        """Persist overnight /noaudio scan checkpoint (capped at 5000 found records)."""
+        await self.bot_cfg.update_one(
+            {'_id': 'NOAUDIO_SCAN_STATE'},
+            {
+                '$set': {
+                    'last_id': last_id,
+                    'scanned': int(scanned),
+                    'skipped': int(skipped),
+                    'found': found[:5000],
+                }
+            },
+            upsert=True,
+        )
+
+    async def clear_noaudio_state(self):
+        """Reset saved /noaudio overnight checkpoint."""
+        await self.bot_cfg.delete_one({'_id': 'NOAUDIO_SCAN_STATE'})
+
 
 db = Database(mongo_client, DATABASE_NAME)

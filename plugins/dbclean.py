@@ -19,8 +19,9 @@ CATEGORY_LABELS = {
     'duplicates': 'Duplicate Media',
     'lt_100mb': 'Below 100 MB',
     'audio': 'Audio Files',
+    'non_video': 'Non-Videos + .mov / .webm',
     'ug_corrupt': 'Corrupt & Duplicate Users/Groups',
-    'all_junk': 'All Junk (Corrupt + Bad Names + Duplicates + Corrupt Users/Groups)',
+    'all_junk': 'All Junk (Corrupt + Bad Names + Duplicates + Non-Videos/.mov/.webm + Corrupt Users/Groups)',
 }
 
 
@@ -33,10 +34,12 @@ async def _build_report():
     ug = await db.get_user_group_audit_stats()
     b = m['buckets']
     ug_total = ug['corrupt_users'] + ug['dup_users'] + ug['corrupt_groups'] + ug['dup_groups']
-    all_junk_total = m['corrupt_count'] + m['bad_name_count'] + m['duplicate_count'] + ug_total
+    nv_count = m.get('non_video_count', 0)
+    nv_size = m.get('non_video_size', 0)
+    all_junk_total = m['corrupt_count'] + m['bad_name_count'] + m['duplicate_count'] + nv_count + ug_total
 
     text = (
-        "<b>🧹 Database Clean & Size Report</b>\n\n"
+        "<b>🧹 Database Clean &amp; Size Report</b>\n\n"
         f"<b>📦 Total Media:</b> <code>{m['total_count']:,}</code> ({get_size(m['total_size'])})\n\n"
         "<b>📊 Media by Size:</b>\n"
         f"• <code>&lt; 100 MB</code> : {_fmt_bucket(b['lt_100mb'])}\n"
@@ -50,6 +53,7 @@ async def _build_report():
         f"• Corrupt Media : <code>{m['corrupt_count']:,}</code>\n"
         f"• Bad / Unsearchable Names : <code>{m['bad_name_count']:,}</code>\n"
         f"• Duplicate Media : <code>{m['duplicate_count']:,}</code>\n"
+        f"• Non-Videos + .mov/.webm : <code>{nv_count:,}</code> ({get_size(nv_size)})\n"
         f"• Below 100 MB : <code>{b['lt_100mb']['count']:,}</code>\n"
         f"• Audio Files : <code>{m['audio_count']:,}</code> ({get_size(m['audio_size'])})\n"
         f"• Corrupt Users / Dup Users : <code>{ug['corrupt_users']:,}</code> / <code>{ug['dup_users']:,}</code>\n"
@@ -64,17 +68,24 @@ async def _build_report():
         ],
         [
             InlineKeyboardButton(f"🗑 Duplicates ({m['duplicate_count']})", callback_data="dbclean#ask#duplicates"),
-            InlineKeyboardButton(f"🗑 <100MB ({b['lt_100mb']['count']})", callback_data="dbclean#ask#lt_100mb"),
+            InlineKeyboardButton(f"🗑 Non-Vid/.mov ({nv_count})", callback_data="dbclean#ask#non_video"),
         ],
         [
+            InlineKeyboardButton(f"🗑 <100MB ({b['lt_100mb']['count']})", callback_data="dbclean#ask#lt_100mb"),
             InlineKeyboardButton(f"🗑 Audio ({m['audio_count']})", callback_data="dbclean#ask#audio"),
+        ],
+        [
             InlineKeyboardButton(f"🗑 Users/Groups ({ug_total})", callback_data="dbclean#ask#ug_corrupt"),
+            InlineKeyboardButton("📄 Preview Non-Vid", callback_data="dbclean#preview#non_video"),
         ],
         [
             InlineKeyboardButton("📄 Preview Bad Names", callback_data="dbclean#preview#bad_name"),
             InlineKeyboardButton("📄 Preview <100MB", callback_data="dbclean#preview#lt_100mb"),
         ],
-        [InlineKeyboardButton("🔇 Scan No-Audio Videos (50)", callback_data="noaudio#scan50#0")],
+        [
+            InlineKeyboardButton("🔇 No-Audio (50)", callback_data="noaudio#scan50#0"),
+            InlineKeyboardButton("🌙 Overnight No-Audio", callback_data="noaudio#overnight#0"),
+        ],
         [
             InlineKeyboardButton("🔄 Refresh", callback_data="dbclean#refresh#all"),
             InlineKeyboardButton("❌ Close", callback_data="dbclean#close#all"),
@@ -148,6 +159,7 @@ async def dbclean_callback(client, query):
             c_del = await delete_media_category("corrupt")
             b_del = await delete_media_category("bad_name")
             d_del = await delete_media_category("duplicates")
+            nv_del = await delete_media_category("non_video")
             ug_res = await db.clean_corrupt_users_groups()
             STATS_CACHE.clear()
             ug_del = sum(ug_res.values())
@@ -156,6 +168,7 @@ async def dbclean_callback(client, query):
                 f"• Corrupt Media: <code>{c_del:,}</code>\n"
                 f"• Bad Names: <code>{b_del:,}</code>\n"
                 f"• Duplicate Media: <code>{d_del:,}</code>\n"
+                f"• Non-Videos/.mov/.webm: <code>{nv_del:,}</code>\n"
                 f"• Corrupt/Dup Users &amp; Groups: <code>{ug_del:,}</code>\n\n"
             )
         elif target == "ug_corrupt":

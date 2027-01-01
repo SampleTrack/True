@@ -29,9 +29,16 @@ from info import (
     SESSION,
 )
 from plugins import web_server
-from plugins.automation import start_automation_tasks, stop_automation_tasks
+from plugins.admin.automation import start_automation_tasks, stop_automation_tasks
 from pyrogram.raw.all import layer
-from utils import close_http_session, get_bot_setting, get_deploy_info, refresh_bot_settings, temp
+from utils import (
+    close_http_session,
+    get_bot_setting,
+    get_deploy_info,
+    load_search_analytics,
+    refresh_bot_settings,
+    temp,
+)
 
 
 class Bot(Client):
@@ -57,6 +64,7 @@ class Bot(Client):
         await Media.ensure_indexes()
         await db.ensure_indexes()
         await refresh_bot_settings()
+        await load_search_analytics()
         me = await self.get_me()
         temp.ME = me.id
         temp.U_NAME = me.username

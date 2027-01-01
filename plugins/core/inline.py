@@ -1,7 +1,7 @@
 import html
 import logging
 
-from pyrogram import Client, emoji
+from pyrogram import Client, emoji, enums
 from pyrogram.errors import BadRequest, QueryIdInvalid
 from pyrogram.types import (
     InlineKeyboardButton,
@@ -21,6 +21,7 @@ from utils import (
     get_size,
     is_maintenance_active,
     is_subscribed,
+    record_search_term,
     temp,
 )
 
@@ -43,7 +44,6 @@ async def inline_users(query: InlineQuery):
 
 
 def _build_article_fallback(files, reply_markup):
-    """Build guaranteed-renderable Article results if cached media fails Telegram validation."""
     articles = []
     for file in files:
         title = (file.file_name or "Untitled")[:200]
@@ -51,18 +51,17 @@ def _build_article_fallback(files, reply_markup):
         safe_title = html.escape(title)
         text = (
             f"<b>📂 {safe_title}</b>\n"
-            f"<b>⚙️ Size:</b> <code>{size}</code>\n"
-            f"<b>📁 Type:</b> <code>{file.file_type or 'file'}</code>"
+            f"<b>💾 Size:</b> <code>{size}</code> · <b>Type:</b> <code>{file.file_type or 'file'}</code>"
         )
         btn = InlineKeyboardMarkup([
-            [InlineKeyboardButton("📥 Get File", url=f"https://t.me/{temp.U_NAME}?start=file_{file.file_id}")],
+            [InlineKeyboardButton("📥 Save to My PM", url=f"https://t.me/{temp.U_NAME}?start=file_{file.file_id}")],
             *reply_markup.inline_keyboard,
         ])
         articles.append(
             InlineQueryResultArticle(
                 title=title,
                 description=f"Size: {size} • Type: {file.file_type or 'file'}",
-                input_message_content=InputTextMessageContent(text),
+                input_message_content=InputTextMessageContent(text, parse_mode=enums.ParseMode.HTML),
                 reply_markup=btn,
             )
         )
@@ -70,7 +69,6 @@ def _build_article_fallback(files, reply_markup):
 
 
 async def _answer_safe(query, results, cache_time, switch_pm_text, switch_pm_parameter, next_offset="", fallback_articles=None):
-    """Answer inline query safely, falling back to Article list on any BadRequest (e.g. DocumentInvalid)."""
     safe_text = _safe_pm_text(switch_pm_text)
     try:
         await query.answer(
@@ -109,7 +107,7 @@ async def _answer_safe(query, results, cache_time, switch_pm_text, switch_pm_par
 
 @Client.on_inline_query()
 async def answer(bot, query):
-    """Show search results for given inline query"""
+    """Show ranked search results for inline queries."""
     if is_maintenance_active(query.from_user.id if query.from_user else None):
         try:
             await query.answer(
@@ -170,6 +168,9 @@ async def answer(bot, query):
     effective_cache = 0 if (not string or not get_bot_setting('INLINE_PUBLIC', True) or AUTH_CHANNEL) else CACHE_TIME
     offset = int(query.offset) if query.offset and query.offset.isdigit() else 0
     reply_markup = get_reply_markup(query=string)
+    if string and offset == 0:
+        record_search_term(string)
+
     files, next_offset, total = await get_search_results(
         string,
         file_type=file_type,
@@ -182,24 +183,25 @@ async def answer(bot, query):
         title = (file.file_name or "Untitled")[:200]
         size = get_size(file.file_size or 0)
         f_caption = format_media_caption(title, size, file.caption)[:1020]
-        desc = f'Size: {size}\nType: {file.file_type}'
+        desc = f'Size: {size} • Type: {file.file_type}'
 
         if file.file_type == "audio":
             results.append(
                 InlineQueryResultCachedAudio(
                     audio_file_id=file.file_id,
                     caption=f_caption,
+                    parse_mode=enums.ParseMode.HTML,
                     reply_markup=reply_markup,
                 )
             )
         else:
-            # Send videos as CachedDocument to avoid Telegram VIDEO_CONTENT_TYPE_INVALID on non-streamable MKV/MP4s
             results.append(
                 InlineQueryResultCachedDocument(
                     title=title,
                     document_file_id=file.file_id,
                     caption=f_caption,
                     description=desc,
+                    parse_mode=enums.ParseMode.HTML,
                     reply_markup=reply_markup,
                 )
             )
@@ -219,5 +221,4 @@ async def answer(bot, query):
 
 
 def get_reply_markup(query):
-    buttons = [[InlineKeyboardButton('Search again', switch_inline_query_current_chat=query or " ")]]
-    return InlineKeyboardMarkup(buttons)
+    return InlineKeyboardMarkup([[InlineKeyboardButton('🔍 Search again', switch_inline_query_current_chat=query or " ")]])

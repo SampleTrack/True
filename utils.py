@@ -2,17 +2,17 @@ import asyncio
 import html
 import logging
 import os
+import platform
 import random
 import re
 import string
 import subprocess
 import time as _time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import aiohttp
-from bs4 import BeautifulSoup
 from pyrogram import enums
 from pyrogram.errors import UserNotParticipant
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -22,7 +22,6 @@ from database.users_chats_db import DEFAULT_BOT_SETTINGS, IST, db, ist_now
 from info import (
     ADMINS,
     AUTH_CHANNEL,
-    BATCH_FILE_CAPTION,
     BOT_VERSION,
     CHANNELS,
     CUSTOM_FILE_CAPTION,
@@ -36,12 +35,14 @@ logger.setLevel(logging.INFO)
 
 
 class TTLCache:
-    """Bounded in-memory TTL cache backed by OrderedDict (no external deps)."""
+    """Bounded in-memory LRU+TTL cache with hit/miss telemetry (no external deps)."""
 
     def __init__(self, maxsize: int = 1000, ttl: int = 600):
         self.maxsize = maxsize
         self.ttl = ttl
         self._store = OrderedDict()
+        self.hits = 0
+        self.misses = 0
 
     def _evict_expired(self, now: float):
         expired = [k for k, (_, exp) in self._store.items() if exp <= now]
@@ -51,12 +52,15 @@ class TTLCache:
     def get(self, key, default=None):
         item = self._store.get(key)
         if item is None:
+            self.misses += 1
             return default
         value, exp = item
         if exp <= _time.monotonic():
             self._store.pop(key, None)
+            self.misses += 1
             return default
         self._store.move_to_end(key)
+        self.hits += 1
         return value
 
     def __setitem__(self, key, value):
@@ -72,6 +76,9 @@ class TTLCache:
     def __contains__(self, key):
         return self.get(key) is not None
 
+    def __len__(self):
+        return len(self._store)
+
     def pop(self, key, default=None):
         item = self._store.pop(key, None)
         if item is None:
@@ -84,34 +91,67 @@ class TTLCache:
     def clear(self):
         self._store.clear()
 
+    def hit_rate(self) -> float:
+        total = self.hits + self.misses
+        return (self.hits / total * 100.0) if total else 0.0
+
 
 TOKENS = TTLCache(maxsize=5000, ttl=12 * 3600)
 SUB_CACHE = TTLCache(maxsize=5000, ttl=60)
-SPELL_CACHE = TTLCache(maxsize=1000, ttl=3600)
+SPELL_CACHE = TTLCache(maxsize=1000, ttl=1800)
 INVITE_CACHE = TTLCache(maxsize=10, ttl=1800)
 STATS_CACHE = TTLCache(maxsize=5, ttl=300)
 FILES_SIZE_CACHE = TTLCache(maxsize=5, ttl=300)
-_gagala_blocked_until = 0.0
+CHAT_ADMIN_CACHE = TTLCache(maxsize=1000, ttl=300)
 
-LANGUAGE_ALERTS = {
-    "hin": "कॉपीराइट के कारण फ़ाइल 10 मिनट में डिलीट हो जाएगी, इसे Saved Messages में सुरक्षित करें!",
-    "mar": "कॉपीराइट मुळे ही फाइल 10 मिनिटांत डिलिट केली जाईल, Saved Messages मध्ये पाठवून डाउनलोड करा.",
-    "tel": "కాపీరైట్ కారణంగా ఈ ఫైల్ 10 నిమిషాల్లో తొలగిపోతుంది, సేవ్డ్ సందేశాలలో పంపించండి!",
+DEL_INFO_ALERT = (
+    "⏳ Auto-delete protects the channel from copyright removal.\n"
+    "Tap 'Save to My PM' or forward this file to your personal Saved Messages to keep it forever!"
+)
+
+QUALITY_OPTIONS = ("480p", "720p", "1080p", "2160p")
+QUALITY_REGEX = {
+    "480p": r"\b480p\b",
+    "720p": r"\b720p\b",
+    "1080p": r"\b1080p\b",
+    "2160p": r"\b(2160p|4k|uhd)\b",
+}
+LANG_OPTIONS = (
+    ("hin", "Hindi"),
+    ("eng", "English"),
+    ("tam", "Tamil"),
+    ("tel", "Telugu"),
+    ("mal", "Malayalam"),
+    ("kan", "Kannada"),
+    ("mar", "Marathi"),
+    ("dual", "Dual"),
+)
+LANG_REGEX = {
+    "hin": r"\b(hin|hindi)\b",
+    "eng": r"\b(eng|english)\b",
+    "tam": r"\b(tam|tamil)\b",
+    "tel": r"\b(tel|telugu)\b",
+    "mal": r"\b(mal|malayalam)\b",
+    "kan": r"\b(kan|kannada)\b",
+    "mar": r"\b(mar|marathi)\b",
+    "dual": r"\b(dual|multi)\b",
 }
 
 _SEARCH_PUNCT_RE = re.compile(r"[_\.\-\+\!\?\,\:\;\(\)\[\]\{\}\/\\\|\~\`\'\"@#$%^&*=]+")
-_SPELL_CLEAN_RE = re.compile(
-    r"\b(pl(i|e)*?(s|z+|ease|se|ese)|((send|snd|giv(e)?|gib)(\sme)?)|movie(s)?|new|latest|"
-    r"br((o|u)h?)*|h(e|a)?(l)*(o)*|file|find|full\smovie|any(one)|with\ssubtitle(s)?)",
-    re.IGNORECASE,
-)
-_SPELL_SITE_RE = re.compile(r".*(imdb|wikipedia).*", re.IGNORECASE)
-_SPELL_STRIP_RE = re.compile(
-    r'\b(\-([a-zA-Z-\s])\-\simdb|(\-\s)?imdb|(\-\s)?wikipedia|\(|\)|\-|reviews|full|all|episode(s)?|film|movie|series)',
-    re.IGNORECASE,
-)
+_KEEP_ALPHA_NUM_RE = re.compile(r"^(s\d{1,2}e\d{1,2}|s\d{1,2}|e\d{1,2}|h264|h265|x264|x265|4k|mp4|m4v|\d+p)$", re.IGNORECASE)
+_SPLIT_ALPHA_NUM_RE = re.compile(r"([a-zA-Z]{2,})(\d{1,2})$")
+_YEAR_RE = re.compile(r"^(19\d{2}|20\d{2})$")
+_NOISE_WORDS = frozenset({
+    "pls", "plz", "please", "plis", "ples", "send", "snd", "give", "gib", "me",
+    "movie", "movies", "film", "films", "new", "latest", "full", "link", "file",
+    "find", "download", "chahiye", "bro", "bruh", "sir", "anyone", "any", "with",
+    "subtitle", "subtitles", "sub", "pleasee", "hd", "upload", "dedo", "bhejo",
+})
+_TIME_UNIT_RE = re.compile(r"^(\d+)([mhd])$", re.IGNORECASE)
 
 _http_session: Optional[aiohttp.ClientSession] = None
+_SEARCH_COUNTS: Counter = Counter()
+_SEARCH_DIRTY = 0
 
 
 class temp(object):
@@ -134,9 +174,7 @@ def _parse_repo_slug(remote_url: str) -> str:
         return ""
     url = re.sub(r"\.git$", "", url)
     m = re.search(r"github\.com[:/]([^/]+/[^/]+)$", url, re.IGNORECASE)
-    if m:
-        return m.group(1)
-    return url
+    return m.group(1) if m else url
 
 
 def get_deploy_info() -> dict:
@@ -148,39 +186,23 @@ def get_deploy_info() -> dict:
     branch = os.environ.get("RENDER_GIT_BRANCH", "").strip()
     commit = os.environ.get("RENDER_GIT_COMMIT", "").strip()
 
-    if not repo:
-        try:
-            raw_url = subprocess.check_output(
-                ["git", "config", "--get", "remote.origin.url"],
-                stderr=subprocess.DEVNULL,
-                timeout=2,
-                text=True,
-            ).strip()
-            repo = _parse_repo_slug(raw_url)
-        except Exception:
-            pass
-
-    if not branch:
-        try:
-            branch = subprocess.check_output(
-                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-                stderr=subprocess.DEVNULL,
-                timeout=2,
-                text=True,
-            ).strip()
-        except Exception:
-            pass
-
-    if not commit:
-        try:
-            commit = subprocess.check_output(
-                ["git", "rev-parse", "--short", "HEAD"],
-                stderr=subprocess.DEVNULL,
-                timeout=2,
-                text=True,
-            ).strip()
-        except Exception:
-            pass
+    for key, cmd in (
+        ("repo", ["git", "config", "--get", "remote.origin.url"]),
+        ("branch", ["git", "rev-parse", "--abbrev-ref", "HEAD"]),
+        ("commit", ["git", "rev-parse", "--short", "HEAD"]),
+    ):
+        val = {"repo": repo, "branch": branch, "commit": commit}[key]
+        if not val:
+            try:
+                out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=2, text=True).strip()
+                if key == "repo":
+                    repo = _parse_repo_slug(out)
+                elif key == "branch":
+                    branch = out
+                else:
+                    commit = out
+            except Exception:
+                pass
 
     info = {
         "repo": repo or "Unknown",
@@ -197,13 +219,105 @@ def normalize_search_query(text: str) -> str:
     return " ".join(cleaned.split())
 
 
-def format_media_caption(title: str, size: str, raw_caption: Optional[str] = None, is_batch: bool = False) -> str:
-    """Format custom or default file caption safely capped at Telegram's 1024-char limit."""
-    template = BATCH_FILE_CAPTION if is_batch else CUSTOM_FILE_CAPTION
-    cap = raw_caption
-    if template:
+def parse_search_query(raw_text: str) -> dict:
+    """Clean filler words, split glued title+number tokens (e.g. kgf2 -> kgf 2), and extract hints."""
+    norm = normalize_search_query(raw_text)
+    raw_tokens = norm.split()
+    if not raw_tokens:
+        return {"query": "", "words": [], "core_words": [], "year": None, "quality": None, "lang": None}
+
+    expanded = []
+    for tok in raw_tokens:
+        if _KEEP_ALPHA_NUM_RE.match(tok):
+            expanded.append(tok)
+            continue
+        m = _SPLIT_ALPHA_NUM_RE.match(tok)
+        if m:
+            expanded.extend([m.group(1), m.group(2)])
+        else:
+            expanded.append(tok)
+
+    # Strip noise words only if meaningful words remain
+    meaningful = [w for w in expanded if w not in _NOISE_WORDS]
+    words = meaningful if meaningful else expanded
+
+    year = None
+    quality = None
+    lang = None
+    core_words = []
+    for w in words:
+        if _YEAR_RE.match(w) and year is None:
+            year = w
+        elif w in ("480p", "720p", "1080p", "2160p", "4k"):
+            quality = "2160p" if w == "4k" else w
+        elif w in ("hindi", "hin"):
+            lang = "hin"
+        elif w in ("english", "eng"):
+            lang = "eng"
+        elif w in ("tamil", "tam"):
+            lang = "tam"
+        elif w in ("telugu", "tel"):
+            lang = "tel"
+        elif w in ("malayalam", "mal"):
+            lang = "mal"
+        elif w in ("kannada", "kan"):
+            lang = "kan"
+        elif w in ("marathi", "mar"):
+            lang = "mar"
+        elif w in ("dual", "multi"):
+            lang = "dual"
+        else:
+            core_words.append(w)
+
+    return {
+        "query": " ".join(words),
+        "words": words,
+        "core_words": core_words if core_words else words,
+        "year": year,
+        "quality": quality,
+        "lang": lang,
+    }
+
+
+def record_search_term(query: str):
+    """Track popular search queries in RAM and flush periodically to MongoDB."""
+    global _SEARCH_DIRTY
+    clean = normalize_search_query(query)
+    if not clean or len(clean) < 3 or len(clean) > 60:
+        return
+    _SEARCH_COUNTS[clean] += 1
+    _SEARCH_DIRTY += 1
+    if len(_SEARCH_COUNTS) > 250:
+        top = dict(_SEARCH_COUNTS.most_common(120))
+        _SEARCH_COUNTS.clear()
+        _SEARCH_COUNTS.update(top)
+    if _SEARCH_DIRTY >= 25:
+        _SEARCH_DIRTY = 0
         try:
-            cap = template.format(
+            loop = asyncio.get_running_loop()
+            loop.create_task(db.save_search_analytics(dict(_SEARCH_COUNTS.most_common(100))))
+        except RuntimeError:
+            pass
+
+
+async def load_search_analytics():
+    """Warm top-search counter from MongoDB on startup."""
+    saved = await db.get_search_analytics()
+    for term, cnt in saved.items():
+        if isinstance(cnt, (int, float)) and cnt > 0:
+            _SEARCH_COUNTS[str(term)] += int(cnt)
+
+
+def get_top_search_terms(limit: int = 10) -> list:
+    return _SEARCH_COUNTS.most_common(limit)
+
+
+def format_media_caption(title: str, size: str, raw_caption: Optional[str] = None) -> str:
+    """Format custom or default file caption safely capped at Telegram's 1024-char limit."""
+    cap = raw_caption
+    if CUSTOM_FILE_CAPTION:
+        try:
+            cap = CUSTOM_FILE_CAPTION.format(
                 file_name='' if title is None else title,
                 file_size='' if size is None else size,
                 file_caption='' if raw_caption is None else raw_caption,
@@ -213,6 +327,52 @@ def format_media_caption(title: str, size: str, raw_caption: Optional[str] = Non
     if not cap:
         cap = f"{title}"
     return str(cap)[:1024]
+
+
+def generate_file_buttons(files, pre: str, single_button: bool):
+    """Shared inline keyboard builder for PM and Group search results."""
+    if single_button:
+        return [
+            [InlineKeyboardButton(text=f"[{get_size(f.file_size)}] {f.file_name}", callback_data=f"{pre}#{f.file_id}")]
+            for f in files
+        ]
+    return [
+        [
+            InlineKeyboardButton(text=f"{f.file_name}", callback_data=f"{pre}#{f.file_id}"),
+            InlineKeyboardButton(text=get_size(f.file_size), callback_data=f"{pre}#{f.file_id}"),
+        ]
+        for f in files
+    ]
+
+
+def build_filter_rows(key: str, quality: Optional[str] = None, lang: Optional[str] = None, menu: Optional[str] = None):
+    """Build sleek collapsible Quality / Language filter chip rows for search menus."""
+    q_label = f"🎞 {quality}" if quality else "🎞 Quality"
+    l_name = dict(LANG_OPTIONS).get(lang, lang) if lang else None
+    l_label = f"🌐 {l_name}" if l_name else "🌐 Language"
+
+    rows = []
+    header = [
+        InlineKeyboardButton(q_label, callback_data=f"fmenu#q#{key}"),
+        InlineKeyboardButton(l_label, callback_data=f"fmenu#l#{key}"),
+    ]
+    if quality or lang:
+        header.append(InlineKeyboardButton("✖ Clear", callback_data=f"fset#clear#{key}"))
+    rows.append(header)
+
+    if menu == "q":
+        rows.append([
+            InlineKeyboardButton(f"{'• ' if quality == q else ''}{q.upper() if q != '2160p' else '4K'}", callback_data=f"fset#q:{q}#{key}")
+            for q in QUALITY_OPTIONS
+        ])
+    elif menu == "l":
+        lang_btns = [
+            InlineKeyboardButton(f"{'• ' if lang == code else ''}{label}", callback_data=f"fset#l:{code}#{key}")
+            for code, label in LANG_OPTIONS
+        ]
+        rows.append(lang_btns[:4])
+        rows.append(lang_btns[4:8])
+    return rows
 
 
 async def get_http_session() -> aiohttp.ClientSession:
@@ -244,7 +404,6 @@ async def safe_delete(message, delay: int = 0):
 
 
 async def _ensure_user_doc(user):
-    """Insert user doc if missing without issuing extra Telegram API calls."""
     if not await db.is_user_exist(user.id):
         await db.add_user(user.id, user.first_name or "User")
 
@@ -273,6 +432,7 @@ async def add_new_user(client, user):
                 g=time_str,
                 h=temp.U_NAME,
             ),
+            parse_mode=enums.ParseMode.HTML,
         )
     except Exception as e:
         logger.warning(f"Failed to send new user log: {e}")
@@ -316,53 +476,23 @@ async def is_subscribed(bot, query):
     return result
 
 
-async def search_gagala(text):
-    global _gagala_blocked_until
-    now = _time.monotonic()
-    if now < _gagala_blocked_until:
-        return []
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-                      '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-    }
-    url = 'https://www.google.com/search'
-    try:
-        session = await get_http_session()
-        async with session.get(url, params={'q': text}, headers=headers) as response:
-            if response.status == 429:
-                _gagala_blocked_until = _time.monotonic() + 900  # 15-min cooldown
-                logger.warning("Google search returned 429; pausing spell-check requests for 15 minutes.")
-                return []
-            response.raise_for_status()
-            html = await response.text()
-            soup = BeautifulSoup(html, 'html.parser')
-            return [title.get_text() for title in soup.find_all('h3')]
-    except Exception as e:
-        logger.error(f"Error in search_gagala: {e}")
-        return []
-
-
 async def get_spell_suggestions(raw_text: str):
-    """Shared spell-check lookup with RAM cache and single-query lookup."""
-    query = _SPELL_CLEAN_RE.sub("", raw_text).strip()
+    """Fast, zero-network local DB fuzzy spelling suggestions (replaces Google scraping)."""
+    parsed = parse_search_query(raw_text)
+    query = parsed["query"]
     if not query or len(query) < 2:
         return []
-    cache_key = query.lower()
-    cached = SPELL_CACHE.get(cache_key)
+    cached = SPELL_CACHE.get(query)
     if cached is not None:
         return cached
-    g_s = await search_gagala(f"{query} movie")
-    if not g_s:
-        return []
-    gs = [item for item in g_s if _SPELL_SITE_RE.match(item)]
-    parsed = [_SPELL_STRIP_RE.sub('', item).strip() for item in gs]
-    suggestions = list(dict.fromkeys(m for m in parsed if m))[:3]
-    SPELL_CACHE[cache_key] = suggestions
+    from database.ia_filterdb import get_local_spell_suggestions
+    suggestions = await get_local_spell_suggestions(query)
+    SPELL_CACHE[query] = suggestions
     return suggestions
 
 
 def get_size(size):
-    """Get size in readable format"""
+    """Get size in readable format."""
     units = ["Bytes", "KB", "MB", "GB", "TB", "PB", "EB"]
     size = float(size)
     i = 0
@@ -370,6 +500,23 @@ def get_size(size):
         i += 1
         size /= 1024.0
     return "%.2f %s" % (size, units[i])
+
+
+def get_ram_usage_mb() -> float:
+    """Read current process RSS memory in MB (Linux /proc fallback safe)."""
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    kb = int(line.split()[1])
+                    return kb / 1024.0
+    except Exception:
+        pass
+    try:
+        import resource
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+    except Exception:
+        return 0.0
 
 
 async def send_verification_log(bot, user, date_temp, time_temp):
@@ -403,9 +550,7 @@ async def verify_user(bot, user, token):
     await _ensure_user_doc(user)
     TOKENS[(user.id, token)] = True
     expiry = ist_now() + timedelta(hours=12)
-    date_var = expiry.strftime("%Y-%m-%d")
-    time_var = expiry.strftime("%H:%M:%S")
-    await update_verify_status(bot, user, date_var, time_var)
+    await update_verify_status(bot, user, expiry.strftime("%Y-%m-%d"), expiry.strftime("%H:%M:%S"))
 
 
 async def check_token(bot, user, token):
@@ -420,7 +565,6 @@ async def check_token(bot, user, token):
         return True
     if ram_state is True:
         return False
-    # Fallback to MongoDB if bot restarted since link generation
     if await db.consume_pending_token(user.id, token):
         TOKENS[key] = True
         return True
@@ -429,12 +573,8 @@ async def check_token(bot, user, token):
 
 async def get_verify_shorted_link(num, link):
     from info import SHORTLINK_API, SHORTLINK_URL, VERIFY2_API, VERIFY2_URL
-    if int(num) == 1:
-        api_key = SHORTLINK_API
-        domain = SHORTLINK_URL
-    else:
-        api_key = VERIFY2_API
-        domain = VERIFY2_URL
+    api_key = SHORTLINK_API if int(num) == 1 else VERIFY2_API
+    domain = SHORTLINK_URL if int(num) == 1 else VERIFY2_URL
 
     if link.startswith("http://"):
         link = "https://" + link[7:]
@@ -447,24 +587,17 @@ async def get_verify_shorted_link(num, link):
     if domain == "api.shareus.in":
         url = f"https://{domain}/shortLink"
         params = {"token": api_key, "format": "json", "link": link}
-        try:
-            async with session.get(url, params=params, raise_for_status=True) as response:
-                data = await response.json(content_type=None)
-                if data.get("status") == "success" and data.get("shortlink"):
-                    return data["shortlink"]
-                logger.error(f"Shortlink error ({domain}): {data.get('message')}")
-                return None
-        except Exception as e:
-            logger.error(f"Shortlink request failed ({domain}): {e}")
-            return None
+        field = "shortlink"
+    else:
+        url = f"https://{domain}/api"
+        params = {'api': api_key, 'url': link}
+        field = "shortenedUrl"
 
-    url = f"https://{domain}/api"
-    params = {'api': api_key, 'url': link}
     try:
         async with session.get(url, params=params, raise_for_status=True) as response:
             data = await response.json(content_type=None)
-            if data.get("status") == "success" and data.get("shortenedUrl"):
-                return data["shortenedUrl"]
+            if data.get("status") == "success" and data.get(field):
+                return data[field]
             logger.error(f"Shortlink error ({domain}): {data.get('message')}")
             return None
     except Exception as e:
@@ -473,7 +606,6 @@ async def get_verify_shorted_link(num, link):
 
 
 def _parse_verify_datetime(status) -> datetime:
-    """Parse stored verification date/time into a timezone-aware IST datetime."""
     date_var = status.get("date", "1999-12-31")
     time_var = status.get("time", "23:59:59")
     try:
@@ -493,8 +625,7 @@ async def get_token(bot, user, link, fileid):
     url = f"{link}verify-{user.id}-{token}-{fileid}"
     status = await get_verify_status(user.id)
     last_verified_date = (_parse_verify_datetime(status) - timedelta(hours=12)).date()
-    curr_date = ist_now().date()
-    vr_num = 2 if last_verified_date == curr_date else 1
+    vr_num = 2 if last_verified_date == ist_now().date() else 1
     return await get_verify_shorted_link(vr_num, url)
 
 
@@ -511,8 +642,7 @@ async def check_verification(bot, user):
         user = await bot.get_users(user)
     await _ensure_user_doc(user)
     status = await get_verify_status(user.id)
-    expiry = _parse_verify_datetime(status)
-    return expiry >= ist_now()
+    return _parse_verify_datetime(status) >= ist_now()
 
 
 async def build_live_stats_text(force_refresh: bool = False) -> str:
@@ -526,16 +656,9 @@ async def build_live_stats_text(force_refresh: bool = False) -> str:
 
     today = ist_now().date()
     (
-        total_users,
-        banned_users,
-        today_users,
-        bot_status,
-        total_chats,
-        disabled_chats,
-        today_chats,
-        files,
-        files_size,
-        db_stats,
+        total_users, banned_users, today_users, bot_status,
+        total_chats, disabled_chats, today_chats,
+        files, files_size, db_stats,
     ) = await asyncio.gather(
         db.total_users_count(),
         db.col.count_documents({'ban_status.is_banned': True}),
@@ -569,8 +692,40 @@ async def build_live_stats_text(force_refresh: bool = False) -> str:
     return text
 
 
+async def build_admin_info_text() -> str:
+    """Diagnostic health card showing RAM, cache hit rates, uptime, DB size, and deploy info."""
+    from database.ia_filterdb import FILE_CACHE, SEARCH_CACHE
+
+    deploy = get_deploy_info()
+    uptime_s = int(max(0.0, _time.monotonic() - temp.STARTED_AT))
+    d, rem = divmod(uptime_s, 86400)
+    h, rem = divmod(rem, 3600)
+    m, s = divmod(rem, 60)
+    db_stats = await db.get_db_stats()
+    ram_mb = get_ram_usage_mb()
+    disk_pct = (db_stats['total_size'] / 536870912) * 100.0
+
+    return (
+        "<b>┏━━〔 🩺 𝗦𝗬𝗦𝗧𝗘𝗠 𝗛𝗘𝗔𝗟𝗧𝗛 〕━━┓</b>\n\n"
+        f"• <b>Version:</b> <code>v{BOT_VERSION}</code> | <b>Python:</b> <code>{platform.python_version()}</code>\n"
+        f"• <b>Repo:</b> <code>{html.escape(deploy['repo'])}</code> (<code>{html.escape(deploy['branch'])}</code>)\n"
+        f"• <b>Commit:</b> <code>{html.escape(deploy['commit'])}</code>\n"
+        f"• <b>Uptime:</b> <code>{d}d {h}h {m}m {s}s</code>\n"
+        f"• <b>RAM (RSS):</b> <code>{ram_mb:.1f} MB</code>\n\n"
+        "<b>⚡ Cache Performance</b>\n"
+        f"• <b>Search Cache:</b> <code>{len(SEARCH_CACHE)}/{SEARCH_CACHE.maxsize}</code> (Hit: <code>{SEARCH_CACHE.hit_rate():.1f}%</code>)\n"
+        f"• <b>File Cache:</b> <code>{len(FILE_CACHE)}/{FILE_CACHE.maxsize}</code> (Hit: <code>{FILE_CACHE.hit_rate():.1f}%</code>)\n"
+        f"• <b>Sub Cache:</b> <code>{len(SUB_CACHE)}/{SUB_CACHE.maxsize}</code> (Hit: <code>{SUB_CACHE.hit_rate():.1f}%</code>)\n"
+        f"• <b>Admin Cache:</b> <code>{len(CHAT_ADMIN_CACHE)}/{CHAT_ADMIN_CACHE.maxsize}</code> (Hit: <code>{CHAT_ADMIN_CACHE.hit_rate():.1f}%</code>)\n\n"
+        "<b>💾 Atlas M0 Disk Usage</b>\n"
+        f"• <b>Used:</b> <code>{get_size(db_stats['total_size'])}</code> / <code>512.00 MB</code> (<code>{disk_pct:.1f}%</code>)\n"
+        f"• <b>Tracked Search Terms:</b> <code>{len(_SEARCH_COUNTS)}</code>\n"
+        "<b>┗━━━━━━━━━━━━━━━━━━┛</b>"
+    )
+
+
 def build_home_screen(user):
-    """Return separate home text and inline buttons for admins vs normal users."""
+    """Return modern v6.4.0 separate home text and inline keyboards for admins vs normal users."""
     if user and user.id in ADMINS:
         deploy = get_deploy_info()
         text = script.ADMIN_START_TXT.format(
@@ -584,40 +739,48 @@ def build_home_screen(user):
         )
         buttons = [
             [
-                InlineKeyboardButton('📊 Bot Stats', callback_data='admin_stats'),
-                InlineKeyboardButton('⚙️ Bot Settings', callback_data='admin_settings'),
+                InlineKeyboardButton('📊 Stats', callback_data='admin_stats'),
+                InlineKeyboardButton('⚙️ Settings', callback_data='admin_settings'),
+                InlineKeyboardButton('🩺 Health', callback_data='admin_info'),
             ],
             [
                 InlineKeyboardButton('🧹 DB Clean', callback_data='admin_dbclean'),
-                InlineKeyboardButton('🛠 Admin Commands', callback_data='admin_cmds'),
+                InlineKeyboardButton('🛠 Commands', callback_data='admin_cmds'),
             ],
             [
-                InlineKeyboardButton('ℹ️ Help', callback_data='help'),
-                InlineKeyboardButton('😊 About', callback_data='about'),
+                InlineKeyboardButton('🆕 Recent', callback_data='user_recent'),
+                InlineKeyboardButton('🔥 Top Searches', callback_data='user_top'),
             ],
-            [InlineKeyboardButton('➕ Add Me To Your Groups ➕', url=f'http://t.me/{temp.U_NAME}?startgroup=true')],
+            [
+                InlineKeyboardButton('📖 Help', callback_data='help'),
+                InlineKeyboardButton('ℹ️ About', callback_data='about'),
+            ],
+            [InlineKeyboardButton('➕ Add Me To A Group ➕', url=f'http://t.me/{temp.U_NAME}?startgroup=true')],
         ]
         return text, InlineKeyboardMarkup(buttons)
 
     mention = user.mention if user else "User"
     text = script.START_TXT.format(mention, temp.U_NAME, temp.B_NAME)
     buttons = [
-        [InlineKeyboardButton('➕ Add Me To Your Groups ➕', url=f'http://t.me/{temp.U_NAME}?startgroup=true')],
+        [InlineKeyboardButton('➕ Add Me To Your Group ➕', url=f'http://t.me/{temp.U_NAME}?startgroup=true')],
         [
-            InlineKeyboardButton('ℹ️ Help', callback_data='help'),
-            InlineKeyboardButton('😊 About', callback_data='about'),
+            InlineKeyboardButton('🆕 Recent', callback_data='user_recent'),
+            InlineKeyboardButton('🔥 Top Searches', callback_data='user_top'),
         ],
         [
-            InlineKeyboardButton('🔐 Verify Status', callback_data='user_verify_status'),
+            InlineKeyboardButton('📖 Help', callback_data='help'),
+            InlineKeyboardButton('ℹ️ About', callback_data='about'),
+        ],
+        [
+            InlineKeyboardButton('🔐 Verify', callback_data='user_verify_status'),
             InlineKeyboardButton('📢 Updates', url=UPDATE_CHANNEL),
+            InlineKeyboardButton('💬 Support', url=SUPPORT_CHAT),
         ],
-        [InlineKeyboardButton('💬 Support', url=SUPPORT_CHAT)],
     ]
     return text, InlineKeyboardMarkup(buttons)
 
 
 def get_bot_setting(key: str, default=None):
-    """Read a global bot setting (UPPERCASE key) from RAM cache."""
     upper_key = str(key).upper()
     if upper_key in temp.BOT_SETTINGS:
         return temp.BOT_SETTINGS[upper_key]
@@ -625,20 +788,17 @@ def get_bot_setting(key: str, default=None):
 
 
 async def refresh_bot_settings() -> dict:
-    """Load global CAPS bot settings from MongoDB into RAM."""
     temp.BOT_SETTINGS = await db.get_bot_settings()
     return temp.BOT_SETTINGS
 
 
 async def set_bot_setting(key: str, value):
-    """Persist an UPPERCASE bot setting to MongoDB and update RAM immediately."""
     upper_key = str(key).upper()
     temp.BOT_SETTINGS[upper_key] = value
     await db.update_bot_setting(upper_key, value)
 
 
 def is_maintenance_active(user_id: Optional[int] = None) -> bool:
-    """Return True if MAINTENANCE_MODE is ON and user is not an admin."""
     if not get_bot_setting('MAINTENANCE_MODE', False):
         return False
     if user_id and user_id in ADMINS:
@@ -647,27 +807,26 @@ def is_maintenance_active(user_id: Optional[int] = None) -> bool:
 
 
 def build_admin_settings_text() -> str:
-    """Return safe, non-secret live bot configuration summary for admins."""
     def _st(k):
         return "ON" if get_bot_setting(k, False) else "OFF"
 
     inline_mode = "PUBLIC" if get_bot_setting('INLINE_PUBLIC', True) else "ADMIN ONLY"
     return (
-        f"<b>⚙️ Bot Settings Panel (v{BOT_VERSION})</b>\n"
-        "<i>Tap any button below to toggle ON / OFF (stored in CAPS in DB):</i>\n\n"
-        f"• <b>IS_VERIFY:</b> <code>{_st('IS_VERIFY')}</code> | <b>PM_FILTER_ON:</b> <code>{_st('PM_FILTER_ON')}</code>\n"
-        f"• <b>USE_CAPTION_FILTER:</b> <code>{_st('USE_CAPTION_FILTER')}</code> | <b>PROTECT_CONTENT:</b> <code>{_st('PROTECT_CONTENT')}</code>\n"
-        f"• <b>SINGLE_BUTTON:</b> <code>{_st('SINGLE_BUTTON')}</code> | <b>SPELL_CHECK_REPLY:</b> <code>{_st('SPELL_CHECK_REPLY')}</code>\n"
-        f"• <b>AUTO_DELETE:</b> <code>{_st('AUTO_DELETE')}</code> | <b>P_TTI_SHOW_OFF:</b> <code>{_st('P_TTI_SHOW_OFF')}</code>\n"
-        f"• <b>GROUP_AUTO_CLEAN:</b> <code>{_st('GROUP_AUTO_CLEAN')}</code> | <b>MAINTENANCE_MODE:</b> <code>{_st('MAINTENANCE_MODE')}</code>\n"
-        f"• <b>AUTO_PROMO:</b> <code>{_st('AUTO_PROMO')}</code> (<code>{get_bot_setting('PROMO_INTERVAL_HOURS', 4)}h</code>) | <b>INLINE_PUBLIC:</b> <code>{inline_mode}</code>\n"
-        f"• <b>NEW_FILE_NOTIFY:</b> <code>{_st('NEW_FILE_NOTIFY')}</code> (Users: <code>{get_bot_setting('NOTIFY_USERS_LIMIT', 5)}</code>, Groups: <code>{get_bot_setting('NOTIFY_GROUPS_LIMIT', 3)}</code>)\n"
-        f"• <b>DELETE_DELAY_MIN:</b> <code>{get_bot_setting('DELETE_DELAY_MIN', 10)} min</code> | <b>Channels:</b> <code>{len(CHANNELS)}</code>"
+        f"<b>┏━━〔 ⚙️ 𝗦𝗘𝗧𝗧𝗜𝗡𝗚𝗦 · v{BOT_VERSION} 〕━━┓</b>\n"
+        "<i>Tap any button to toggle ON/OFF (saved in CAPS):</i>\n\n"
+        f"• <b>IS_VERIFY:</b> <code>{_st('IS_VERIFY')}</code> · <b>PM_FILTER_ON:</b> <code>{_st('PM_FILTER_ON')}</code>\n"
+        f"• <b>USE_CAPTION_FILTER:</b> <code>{_st('USE_CAPTION_FILTER')}</code> · <b>PROTECT_CONTENT:</b> <code>{_st('PROTECT_CONTENT')}</code>\n"
+        f"• <b>SINGLE_BUTTON:</b> <code>{_st('SINGLE_BUTTON')}</code> · <b>SPELL_CHECK_REPLY:</b> <code>{_st('SPELL_CHECK_REPLY')}</code>\n"
+        f"• <b>AUTO_DELETE:</b> <code>{_st('AUTO_DELETE')}</code> · <b>P_TTI_SHOW_OFF:</b> <code>{_st('P_TTI_SHOW_OFF')}</code>\n"
+        f"• <b>GROUP_AUTO_CLEAN:</b> <code>{_st('GROUP_AUTO_CLEAN')}</code> · <b>MAINTENANCE_MODE:</b> <code>{_st('MAINTENANCE_MODE')}</code>\n"
+        f"• <b>AUTO_PROMO:</b> <code>{_st('AUTO_PROMO')}</code> (<code>{get_bot_setting('PROMO_INTERVAL_HOURS', 4)}h</code>) · <b>INLINE_PUBLIC:</b> <code>{inline_mode}</code>\n"
+        f"• <b>NEW_FILE_NOTIFY:</b> <code>{_st('NEW_FILE_NOTIFY')}</code> (U:<code>{get_bot_setting('NOTIFY_USERS_LIMIT', 5)}</code> G:<code>{get_bot_setting('NOTIFY_GROUPS_LIMIT', 3)}</code>)\n"
+        f"• <b>DELETE_DELAY_MIN:</b> <code>{get_bot_setting('DELETE_DELAY_MIN', 10)}m</code> · <b>Channels:</b> <code>{len(CHANNELS)}</code>\n"
+        "<b>┗━━━━━━━━━━━━━━━━━━┛</b>"
     )
 
 
 def build_admin_settings_markup() -> InlineKeyboardMarkup:
-    """Build 1-tap toggle keyboard for all CAPS bot settings."""
     def _btn(label: str, key: str):
         icon = "✅" if get_bot_setting(key, False) else "❌"
         return InlineKeyboardButton(f"{icon} {label}", callback_data=f"bset#toggle#{key}")
@@ -696,12 +855,8 @@ def build_admin_settings_markup() -> InlineKeyboardMarkup:
             InlineKeyboardButton("📢 Send Promo Now", callback_data="bset#promo_now#0"),
             InlineKeyboardButton("🔄 Reset Defaults", callback_data="bset#reset#0"),
         ],
-        [InlineKeyboardButton("🏠 Admin Home", callback_data="start")],
+        [InlineKeyboardButton("🏠 Admin Hub", callback_data="start")],
     ])
-
-
-CHAT_ADMIN_CACHE = TTLCache(maxsize=1000, ttl=300)
-_TIME_UNIT_RE = re.compile(r"^(\d+)([mhd])$", re.IGNORECASE)
 
 
 def extract_time(time_val: str) -> Optional[datetime]:
@@ -752,34 +907,16 @@ def extract_user(message, arg_index: int = 1):
     return None, None
 
 
-async def admin_check(message) -> bool:
-    """Return True if sender is a bot admin, group admin/owner, or anonymous group admin."""
-    if not message or not getattr(message, "chat", None):
-        return False
-
-    from_user = getattr(message, "from_user", None)
-    if from_user is None:
-        sender_chat = getattr(message, "sender_chat", None)
-        return bool(sender_chat and sender_chat.id == message.chat.id)
-
-    uid = from_user.id
-    if uid in ADMINS:
+async def is_chat_admin(client, chat_id: int, user_id: int) -> bool:
+    """Shared RAM-cached check for bot admin or group admin/owner."""
+    if user_id in ADMINS:
         return True
-
-    if message.chat.type == enums.ChatType.PRIVATE:
-        return False
-
-    key = (message.chat.id, uid)
+    key = (chat_id, user_id)
     cached = CHAT_ADMIN_CACHE.get(key)
     if cached is not None:
         return cached
-
-    client = getattr(message, "_client", None)
-    if client is None:
-        return False
-
     try:
-        member = await client.get_chat_member(message.chat.id, uid)
+        member = await client.get_chat_member(chat_id, user_id)
         is_adm = member.status in (enums.ChatMemberStatus.ADMINISTRATOR, enums.ChatMemberStatus.OWNER)
         CHAT_ADMIN_CACHE[key] = is_adm
         return is_adm
@@ -787,6 +924,23 @@ async def admin_check(message) -> bool:
         return False
 
 
+async def admin_check(message) -> bool:
+    """Return True if sender is a bot admin, group admin/owner, or anonymous group admin."""
+    if not message or not getattr(message, "chat", None):
+        return False
+    from_user = getattr(message, "from_user", None)
+    if from_user is None:
+        sender_chat = getattr(message, "sender_chat", None)
+        return bool(sender_chat and sender_chat.id == message.chat.id)
+    if from_user.id in ADMINS:
+        return True
+    if message.chat.type == enums.ChatType.PRIVATE:
+        return False
+    client = getattr(message, "_client", None)
+    if client is None:
+        return False
+    return await is_chat_admin(client, message.chat.id, from_user.id)
+
+
 async def admin_filter(_, client, message) -> bool:
-    """Pyrogram filter wrapper around admin_check."""
     return await admin_check(message)

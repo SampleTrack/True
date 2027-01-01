@@ -10,8 +10,8 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from database.ia_filterdb import is_allowed_video_media, save_file, unpack_new_file_id
 from info import ADMINS, CHANNELS, LOG_CHANNEL
-from plugins.automation import queue_new_file_notify
-from plugins.noaudio import check_file_has_audio
+from plugins.admin.automation import queue_new_file_notify
+from plugins.admin.noaudio import check_file_has_audio
 from utils import TTLCache, is_maintenance_active, safe_delete, temp
 
 logger = logging.getLogger(__name__)
@@ -124,7 +124,7 @@ async def _run_batch_index(bot, status_msg, chat_id, start_id: int, last_msg_id:
                             f"📥 <b>Indexing in Progress...</b>\n"
                             f"• Scanned: <code>{counts['total']:,}</code> / <code>{last_msg_id - start_id + 1:,}</code>\n"
                             f"• Saved: <code>{counts['saved']:,}</code> | Dup: <code>{counts['duplicate']:,}</code>\n"
-                            f"• Rejected (Non-MP4): <code>{counts['rejected_non_video']:,}</code> | No-Audio: <code>{counts['rejected_no_audio']:,}</code>",
+                            f"• Rejected (Non-Media): <code>{counts['rejected_non_video']:,}</code> | No-Audio: <code>{counts['rejected_no_audio']:,}</code>",
                             parse_mode=enums.ParseMode.HTML,
                             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Cancel", callback_data="index_cancel")]]),
                         )
@@ -138,7 +138,7 @@ async def _run_batch_index(bot, status_msg, chat_id, start_id: int, last_msg_id:
                 f"• Total Scanned: <code>{counts['total']:,}</code>\n"
                 f"• Saved: <code>{counts['saved']:,}</code>\n"
                 f"• Duplicates Skipped: <code>{counts['duplicate']:,}</code>\n"
-                f"• Rejected (Non-MP4 / Corrupt): <code>{counts['rejected_non_video']:,}</code>\n"
+                f"• Rejected (Non-Media / Corrupt): <code>{counts['rejected_non_video']:,}</code>\n"
                 f"• Rejected (No Audio): <code>{counts['rejected_no_audio']:,}</code>\n"
                 f"• Empty / Non-Media: <code>{counts['unsupported']:,}</code> | Errors: <code>{counts['error']:,}</code>",
                 parse_mode=enums.ParseMode.HTML,
@@ -186,7 +186,7 @@ async def pm_media_submission(bot, message):
         ])
         await message.reply_text(
             "<b>📥 Index Shared File?</b>\n"
-            "<i>Will verify valid video format (.mkv/.mp4), audio track, and duplicates before saving.</i>",
+            "<i>Will verify valid media (document/video/audio), audio track, and duplicates before saving.</i>",
             parse_mode=enums.ParseMode.HTML,
             reply_markup=btn,
             quote=True,

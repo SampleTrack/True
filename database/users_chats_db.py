@@ -91,16 +91,6 @@ class Database:
             ("chat_status.is_disabled", {}),
         ])
 
-    def new_user(self, id, name):
-        now = ist_now()
-        return dict(
-            id=int(id),
-            name=name,
-            ban_status=dict(is_banned=False, ban_reason=""),
-            timestamp=now,
-            last_active=now,
-        )
-
     def new_group(self, id, title):
         return dict(
             id=int(id),
@@ -290,10 +280,6 @@ class Database:
 
     async def get_all_chats(self):
         return self.grp.find({})
-
-    async def get_db_size(self):
-        stats = await self.db.command("dbstats")
-        return stats.get('storageSize', 0) + stats.get('indexSize', 0)
 
     async def get_db_stats(self):
         stats = await self.db.command("dbstats")
@@ -523,6 +509,22 @@ class Database:
     async def clear_noaudio_state(self):
         """Reset saved /noaudio overnight checkpoint."""
         await self.bot_cfg.delete_one({'_id': 'NOAUDIO_SCAN_STATE'})
+
+    async def get_search_analytics(self) -> dict:
+        """Load lightweight top-search term counts from bot_settings."""
+        doc = await self.bot_cfg.find_one({'_id': 'SEARCH_ANALYTICS'})
+        if not doc or not isinstance(doc.get('TERMS'), dict):
+            return {}
+        return dict(doc['TERMS'])
+
+    async def save_search_analytics(self, terms: dict):
+        """Persist capped top-search counts (max 100 keys) in a single tiny document."""
+        top_items = dict(sorted(terms.items(), key=lambda kv: kv[1], reverse=True)[:100])
+        await self.bot_cfg.update_one(
+            {'_id': 'SEARCH_ANALYTICS'},
+            {'$set': {'TERMS': top_items}},
+            upsert=True,
+        )
 
 
 db = Database(mongo_client, DATABASE_NAME)

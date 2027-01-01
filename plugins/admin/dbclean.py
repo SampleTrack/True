@@ -53,7 +53,7 @@ async def _build_report():
         f"• Corrupt Media : <code>{m['corrupt_count']:,}</code>\n"
         f"• Bad / Unsearchable Names : <code>{m['bad_name_count']:,}</code>\n"
         f"• Duplicate Media : <code>{m['duplicate_count']:,}</code>\n"
-        f"• Non-Videos + .mov/.webm : <code>{nv_count:,}</code> ({get_size(nv_size)})\n"
+        f"• Non-Media (zip/pdf/img) : <code>{nv_count:,}</code> ({get_size(nv_size)})\n"
         f"• Below 100 MB : <code>{b['lt_100mb']['count']:,}</code>\n"
         f"• Audio Files : <code>{m['audio_count']:,}</code> ({get_size(m['audio_size'])})\n"
         f"• Corrupt Users / Dup Users : <code>{ug['corrupt_users']:,}</code> / <code>{ug['dup_users']:,}</code>\n"
@@ -68,7 +68,7 @@ async def _build_report():
         ],
         [
             InlineKeyboardButton(f"🗑 Duplicates ({m['duplicate_count']})", callback_data="dbclean#ask#duplicates"),
-            InlineKeyboardButton(f"🗑 Non-Vid/.mov ({nv_count})", callback_data="dbclean#ask#non_video"),
+            InlineKeyboardButton(f"🗑 Non-Media ({nv_count})", callback_data="dbclean#ask#non_video"),
         ],
         [
             InlineKeyboardButton(f"🗑 <100MB ({b['lt_100mb']['count']})", callback_data="dbclean#ask#lt_100mb"),
@@ -76,7 +76,7 @@ async def _build_report():
         ],
         [
             InlineKeyboardButton(f"🗑 Users/Groups ({ug_total})", callback_data="dbclean#ask#ug_corrupt"),
-            InlineKeyboardButton("📄 Preview Non-Vid", callback_data="dbclean#preview#non_video"),
+            InlineKeyboardButton("📄 Preview Non-Media", callback_data="dbclean#preview#non_video"),
         ],
         [
             InlineKeyboardButton("📄 Preview Bad Names", callback_data="dbclean#preview#bad_name"),
@@ -168,7 +168,7 @@ async def dbclean_callback(client, query):
                 f"• Corrupt Media: <code>{c_del:,}</code>\n"
                 f"• Bad Names: <code>{b_del:,}</code>\n"
                 f"• Duplicate Media: <code>{d_del:,}</code>\n"
-                f"• Non-Videos/.mov/.webm: <code>{nv_del:,}</code>\n"
+                f"• Non-Media (zip/pdf/img): <code>{nv_del:,}</code>\n"
                 f"• Corrupt/Dup Users &amp; Groups: <code>{ug_del:,}</code>\n\n"
             )
         elif target == "ug_corrupt":

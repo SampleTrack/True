@@ -203,7 +203,7 @@ async def _fetch_header_bytes(client: Client, file_id: str, max_chunks: int = 1)
 
 
 async def check_file_has_audio(client: Client, file_id: str, file_name: str = "") -> Optional[bool]:
-    """Convenience 1 MB check for single-file ingestion (channel.py / /index)."""
+    """Convenience 1 MB check for single-file ingestion (media/indexing.py / /index)."""
     header = await _fetch_header_bytes(client, file_id, max_chunks=1)
     return inspect_media_has_audio(header, file_name)
 
@@ -255,7 +255,7 @@ def _build_noaudio_report(
 
 async def run_noaudio_scan(client: Client, status_msg, chat_id: int, limit: int = 50, overnight: bool = False):
     if NO_AUDIO_LOCK.locked():
-        return await status_msg.edit_text("⚠️ A `/noaudio` scan is already running. Stop it first before starting another.")
+        return await status_msg.edit_text("⚠️ A <code>/noaudio</code> scan is already running. Stop it first before starting another.", parse_mode=enums.ParseMode.HTML)
 
     async with NO_AUDIO_LOCK:
         NO_AUDIO_STOP.discard(chat_id)
@@ -399,7 +399,7 @@ async def noaudio_command(client, message):
     if arg == "reset":
         await db.clear_noaudio_state()
         NO_AUDIO_RESULTS.pop(message.chat.id, None)
-        return await message.reply_text("🔄 Overnight `/noaudio` checkpoint reset.")
+        return await message.reply_text("🔄 Overnight <code>/noaudio</code> checkpoint reset.", parse_mode=enums.ParseMode.HTML)
 
     if arg in ("overnight", "resume"):
         state = await db.get_noaudio_state()

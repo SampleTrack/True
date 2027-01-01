@@ -1,4 +1,5 @@
 import base64
+import difflib
 import hashlib
 import logging
 import re
@@ -11,9 +12,12 @@ from database.users_chats_db import mongo_client
 from info import COLLECTION_NAME, DATABASE_NAME, USE_CAPTION_FILTER
 from utils import (
     FILES_SIZE_CACHE,
+    LANG_REGEX,
+    QUALITY_REGEX,
     STATS_CACHE,
     TTLCache,
     get_bot_setting,
+    parse_search_query,
 )
 
 logger = logging.getLogger(__name__)
@@ -21,8 +25,9 @@ logger.setLevel(logging.INFO)
 
 db = mongo_client[DATABASE_NAME]
 
-SEARCH_CACHE = TTLCache(maxsize=600, ttl=180)
-FILE_CACHE = TTLCache(maxsize=1200, ttl=300)
+SEARCH_CACHE = TTLCache(maxsize=800, ttl=180)
+FILE_CACHE = TTLCache(maxsize=1500, ttl=300)
+TITLE_CACHE = TTLCache(maxsize=2, ttl=1800)
 
 MB = 1024 * 1024
 GB = 1024 * 1024 * 1024
@@ -157,6 +162,7 @@ def invalidate_media_cache():
     FILE_CACHE.clear()
     FILES_SIZE_CACHE.clear()
     STATS_CACHE.clear()
+    TITLE_CACHE.clear()
 
 
 def is_valid_media_record(file_name: str, file_size, file_type) -> bool:
@@ -245,45 +251,77 @@ async def delete_file_by_id(file_id: str) -> bool:
     return False
 
 
-def _rank_results(files, query: str):
-    """Sort results so most accurate matches (exact, prefix, phrase, word order) appear first."""
-    if not query or len(files) <= 1:
+def _rank_results(files, parsed: dict, quality: str = None, lang: str = None):
+    """Weighted accuracy scorer so exact, prefix, phrase, and tag-matched titles always appear first."""
+    q_lower = (parsed.get("query") or "").lower().strip()
+    words = parsed.get("words") or []
+    if not q_lower or len(files) <= 1:
         return files
-    q_lower = query.lower().strip()
-    words = [w for w in q_lower.split() if w]
+
     ordered_re = re.compile(r'.*'.join(re.escape(w) for w in words), re.IGNORECASE) if words else None
+    word_res = [re.compile(r'\b' + re.escape(w) + r'\b', re.IGNORECASE) for w in words]
+    hint_year = parsed.get("year")
+    hint_q = quality or parsed.get("quality")
+    hint_l = lang or parsed.get("lang")
+    q_re = re.compile(QUALITY_REGEX[hint_q], re.IGNORECASE) if hint_q in QUALITY_REGEX else None
+    l_re = re.compile(LANG_REGEX[hint_l], re.IGNORECASE) if hint_l in LANG_REGEX else None
 
     def _score(doc):
         name = (getattr(doc, 'file_name', '') or '').lower().strip()
+        pts = 0
         if name == q_lower:
-            tier = 0
+            pts += 1000
         elif name.startswith(q_lower):
-            tier = 1
+            pts += 600
         elif q_lower in name:
-            tier = 2
-        elif ordered_re and ordered_re.search(name):
-            tier = 3
-        else:
-            tier = 4
-        return (tier, len(name))
+            pts += 400
+        if words and all(wr.search(name) for wr in word_res):
+            pts += 250
+        if ordered_re and ordered_re.search(name):
+            pts += 150
+        if hint_year and hint_year in name:
+            pts += 120
+        if q_re and q_re.search(name):
+            pts += 120
+        if l_re and l_re.search(name):
+            pts += 120
+        # Slight preference for cleaner, shorter filenames on ties
+        return (-pts, len(name))
 
     return sorted(files, key=_score)
 
 
-async def get_search_results(query, file_type=None, max_results=10, offset=0, filter=False):
-    """For given query return (results, next_offset, total_results) ranked by accuracy."""
-    query = (query or "").strip()
-    clean_query = re.sub(r'[_\-\.\+]+', ' ', query).strip()
-    words = [w for w in clean_query.split() if w]
+def _apply_facets(filter_doc: dict, file_type=None, quality=None, lang=None):
+    clauses = [filter_doc] if filter_doc else []
+    if file_type:
+        clauses.append({'file_type': file_type})
+    if quality and quality in QUALITY_REGEX:
+        clauses.append({'file_name': {'$regex': QUALITY_REGEX[quality], '$options': 'i'}})
+    if lang and lang in LANG_REGEX:
+        clauses.append({'file_name': {'$regex': LANG_REGEX[lang], '$options': 'i'}})
+    if not clauses:
+        return {}
+    if len(clauses) == 1:
+        return clauses[0]
+    return {'$and': clauses}
+
+
+async def get_search_results(query, file_type=None, max_results=10, offset=0, filter=False, quality=None, lang=None):
+    """Multi-stage ranked search (zero extra indexes) with quality/lang facets and relaxed fallback."""
+    parsed = parse_search_query(query or "")
+    clean_query = parsed["query"]
+    words = parsed["words"]
+    core_words = parsed["core_words"]
     use_caption = bool(get_bot_setting('USE_CAPTION_FILTER', USE_CAPTION_FILTER))
-    cache_key = (clean_query.lower(), file_type or None, max_results, offset, use_caption)
+    cache_key = (clean_query, file_type or None, quality or None, lang or None, max_results, offset, use_caption)
     cached = SEARCH_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
     col = Media.collection
 
-    async def _run(search_filter, text_sort=False, rank_query=None):
+    async def _run(base_filter, text_sort=False, do_rank=True):
+        search_filter = _apply_facets(base_filter, file_type=file_type, quality=quality, lang=lang)
         total_results = await col.count_documents(search_filter)
         if total_results == 0:
             return [], '', 0
@@ -297,21 +335,21 @@ async def get_search_results(query, file_type=None, max_results=10, offset=0, fi
         else:
             cursor = col.find(search_filter, _MEDIA_PROJECTION).sort('$natural', -1)
 
-        if rank_query and offset == 0 and total_results > max_results:
-            fetch_len = min(60, total_results)
+        if do_rank and offset == 0 and total_results > max_results:
+            fetch_len = min(120, total_results)
             raw_docs = await cursor.limit(fetch_len).to_list(length=fetch_len)
-            files = _rank_results([MediaFile(d) for d in raw_docs], rank_query)[:max_results]
+            files = _rank_results([MediaFile(d) for d in raw_docs], parsed, quality=quality, lang=lang)[:max_results]
         else:
             raw_docs = await cursor.skip(offset).limit(max_results).to_list(length=max_results)
             files = [MediaFile(d) for d in raw_docs]
-            if rank_query and offset == 0:
-                files = _rank_results(files, rank_query)
+            if do_rank and offset == 0:
+                files = _rank_results(files, parsed, quality=quality, lang=lang)
         return files, next_offset, total_results
 
     # 0. Instant 0-sec latest-to-oldest path when query is empty (e.g. "@botname ")
     if not words:
-        empty_filter = {'file_type': file_type} if file_type else {}
-        if not file_type:
+        empty_filter = _apply_facets({}, file_type=file_type, quality=quality, lang=lang)
+        if not empty_filter:
             total_results = await col.estimated_document_count()
         else:
             total_results = await col.count_documents(empty_filter)
@@ -323,13 +361,10 @@ async def get_search_results(query, file_type=None, max_results=10, offset=0, fi
         raw_docs = await col.find(empty_filter, _MEDIA_PROJECTION).sort('$natural', -1).skip(offset).limit(max_results).to_list(length=max_results)
         return [MediaFile(d) for d in raw_docs], next_offset, total_results
 
-    # 1. Fast & accurate AND $text search sorted by textScore when caption filter is off
-    if words and not use_caption:
+    # 1. Fast AND $text search sorted by textScore (uses existing $text index)
+    if not use_caption:
         and_terms = ' '.join(f'"{w.replace(chr(34), "")}"' for w in words)
-        text_filter = {'$text': {'$search': and_terms}}
-        if file_type:
-            text_filter['file_type'] = file_type
-        files, next_offset, total_results = await _run(text_filter, text_sort=True, rank_query=clean_query)
+        files, next_offset, total_results = await _run({'$text': {'$search': and_terms}}, text_sort=True)
         if total_results > 0:
             res = (files, next_offset, total_results)
             SEARCH_CACHE[cache_key] = res
@@ -337,38 +372,104 @@ async def get_search_results(query, file_type=None, max_results=10, offset=0, fi
 
     # 2. Ordered regex (handles partial words like "aveng" & caption filter)
     if len(words) == 1:
-        escaped = re.escape(words[0])
-        raw_pattern = r'(\b|[\.\+\-_])' + escaped + r'(\b|[\.\+\-_])'
+        raw_pattern = r'(\b|[\.\+\-_])' + re.escape(words[0]) + r'(\b|[\.\+\-_])'
     else:
         raw_pattern = r'.*[\s\.\+\-_]?'.join(re.escape(w) for w in words)
-
     try:
         regex = re.compile(raw_pattern, flags=re.IGNORECASE)
+        base = {'$or': [{'file_name': regex}, {'caption': regex}]} if use_caption else {'file_name': regex}
+        files, next_offset, total_results = await _run(base, text_sort=False)
+        if total_results > 0:
+            res = (files, next_offset, total_results)
+            SEARCH_CACHE[cache_key] = res
+            return res
     except re.error:
-        return [], '', 0
-
-    search_filter = {'$or': [{'file_name': regex}, {'caption': regex}]} if use_caption else {'file_name': regex}
-    if file_type:
-        search_filter['file_type'] = file_type
-
-    files, next_offset, total_results = await _run(search_filter, text_sort=False, rank_query=clean_query)
-    if total_results > 0 or len(words) <= 1:
-        res = (files, next_offset, total_results)
-        SEARCH_CACHE[cache_key] = res
-        return res
+        pass
 
     # 3. Unordered all-words lookahead regex (e.g. "2024 pushpa" matches "Pushpa 2 2024")
-    try:
-        unordered_pat = ''.join(f'(?=.*{re.escape(w)})' for w in words)
-        u_regex = re.compile(unordered_pat, flags=re.IGNORECASE)
-        u_filter = {'$or': [{'file_name': u_regex}, {'caption': u_regex}]} if use_caption else {'file_name': u_regex}
-        if file_type:
-            u_filter['file_type'] = file_type
-        res = await _run(u_filter, text_sort=False, rank_query=clean_query)
-        SEARCH_CACHE[cache_key] = res
-        return res
-    except re.error:
-        return [], '', 0
+    if len(words) > 1:
+        try:
+            u_pat = ''.join(f'(?=.*{re.escape(w)})' for w in words)
+            u_regex = re.compile(u_pat, flags=re.IGNORECASE)
+            u_base = {'$or': [{'file_name': u_regex}, {'caption': u_regex}]} if use_caption else {'file_name': u_regex}
+            files, next_offset, total_results = await _run(u_base, text_sort=False)
+            if total_results > 0:
+                res = (files, next_offset, total_results)
+                SEARCH_CACHE[cache_key] = res
+                return res
+        except re.error:
+            pass
+
+    # 4. Relaxed core-terms fallback (drops year/quality/lang tag when user over-specified query)
+    if core_words and len(core_words) < len(words) and not use_caption:
+        core_terms = ' '.join(f'"{w.replace(chr(34), "")}"' for w in core_words)
+        files, next_offset, total_results = await _run({'$text': {'$search': core_terms}}, text_sort=True)
+        if total_results > 0:
+            res = (files, next_offset, total_results)
+            SEARCH_CACHE[cache_key] = res
+            return res
+
+    # 5. Substring fallback for single word typos/partials ("deadp" -> "Deadpool")
+    if len(words) == 1 and len(words[0]) >= 3:
+        try:
+            sub_re = re.compile(re.escape(words[0]), flags=re.IGNORECASE)
+            sub_base = {'$or': [{'file_name': sub_re}, {'caption': sub_re}]} if use_caption else {'file_name': sub_re}
+            res = await _run(sub_base, text_sort=False)
+            SEARCH_CACHE[cache_key] = res
+            return res
+        except re.error:
+            pass
+
+    res = ([], '', 0)
+    SEARCH_CACHE[cache_key] = res
+    return res
+
+
+async def get_recent_files(limit: int = 10):
+    """Fetch latest indexed files sorted newest-first."""
+    raw_docs = await Media.collection.find({}, _MEDIA_PROJECTION).sort('$natural', -1).limit(limit).to_list(length=limit)
+    return [MediaFile(d) for d in raw_docs]
+
+
+def _extract_clean_title_stub(file_name: str) -> str:
+    """Shorten noisy filename to its core movie title for fuzzy spell-check."""
+    stub = re.split(r'\b(19\d{2}|20\d{2}|480p|720p|1080p|2160p|4k|webrip|web|hdrip|bluray|dual|hindi|english|tamil|telugu|s\d{2})\b', file_name, maxsplit=1, flags=re.IGNORECASE)[0]
+    stub = " ".join(re.sub(r'[_\-\.\+\(\)\[\]]+', ' ', stub).split()).strip()
+    return stub[:50]
+
+
+async def get_local_spell_suggestions(query: str, limit: int = 3):
+    """Fast local DB fuzzy matcher (zero external HTTP calls / zero Google 429 blocks)."""
+    q_low = (query or "").lower().strip()
+    if len(q_low) < 2:
+        return []
+
+    titles = TITLE_CACHE.get('recent')
+    if titles is None:
+        seen = {}
+        cursor = Media.collection.find({}, {'_id': 0, 'file_name': 1}).sort('$natural', -1).limit(1500)
+        async for doc in cursor:
+            raw = doc.get('file_name') or ''
+            stub = _extract_clean_title_stub(raw)
+            if len(stub) >= 3:
+                low = stub.lower()
+                if low not in seen:
+                    seen[low] = stub
+        titles = seen
+        TITLE_CACHE['recent'] = titles
+
+    pool = dict(titles)
+    # Add targeted 3-char prefix matches from DB for older catalog titles
+    prefix = re.escape(q_low[:3])
+    if len(prefix) >= 3:
+        cursor = Media.collection.find({'file_name': {'$regex': f'^{prefix}', '$options': 'i'}}, {'_id': 0, 'file_name': 1}).limit(80)
+        async for doc in cursor:
+            stub = _extract_clean_title_stub(doc.get('file_name') or '')
+            if len(stub) >= 3:
+                pool.setdefault(stub.lower(), stub)
+
+    matches = difflib.get_close_matches(q_low, list(pool.keys()), n=limit, cutoff=0.52)
+    return [pool[m] for m in matches]
 
 
 async def get_file_details(query):

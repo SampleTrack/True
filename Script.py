@@ -1,166 +1,161 @@
 class script(object):
-    START_TXT = """𝙷𝙴𝙻𝙻𝙾 {},
-𝙼𝚈 𝙽𝙰𝙼𝙴 𝙸𝚂 <a href="https://t.me/{}">{}</a>, 𝙸 𝙲𝙰𝙽 𝙿𝚁𝙾𝚅𝙸𝙳𝙴 𝙼𝙾𝚅𝙸𝙴𝚂, 𝙹𝚄𝚂𝚃 𝙰𝙳𝙳 𝙼𝙴 𝚃𝙾 𝚈𝙾𝚄𝚁 𝙶𝚁𝙾𝚄𝙿 𝙰𝙽𝙳 𝙴𝙽𝙹𝙾𝚈 😍"""
+    START_TXT = """<b>┏━━〔 ✨ 𝗪𝗘𝗟𝗖𝗢𝗠𝗘 〕━━┓</b>
+Hey {},
 
-    ADMIN_START_TXT = """<b>👋 Welcome Admin, {mention}!</b>
+I'm <a href="https://t.me/{}">{}</a> — your fast, smart movie &amp; media search assistant.
+
+🔍 <b>Search:</b> Type any title in a group, PM, or inline.
+⚡ <b>Filter:</b> Tap Quality or Language chips to narrow results.
+🆕 <b>Explore:</b> Try <code>/recent</code>, <code>/top</code>, or <code>/request</code>.
+<b>┗━━━━━━━━━━━━━━━━━━┛</b>"""
+
+    ADMIN_START_TXT = """<b>┏━━〔 ⚡ 𝗔𝗗𝗠𝗜𝗡 𝗛𝗨𝗕 〕━━┓</b>
+Welcome back, {mention}!
 
 🤖 <b>Bot:</b> <a href="https://t.me/{username}">{bot_name}</a>
-⚡ <b>Build:</b> <code>v{version}</code>
+🏷 <b>Build:</b> <code>v{version}</code>
 📦 <b>Repo:</b> <code>{repo}</code> (<code>{branch}</code>)
 🔖 <b>Commit:</b> <code>{commit}</code>
+<b>┗━━━━━━━━━━━━━━━━━━┛</b>
 
-Use the admin controls below to view live stats, bot settings, database cleanup, and commands."""
+<i>Manage stats, settings, indexing, cleanup, and health below:</i>"""
 
-    HELP_TXT = """<b>𝙷𝙴𝚈 {}, 𝙷𝙴𝚁𝙴 𝙸𝚂 𝙷𝙾𝚆 𝚃𝙾 𝚄𝚂𝙴 𝙼𝙴:</b>
+    HELP_TXT = """<b>┏━━〔 📖 𝗨𝗦𝗘𝗥 𝗚𝗨𝗜𝗗𝗘 〕━━┓</b>
+Hey {}, here is everything you can do:
 
-• <b>Group Search:</b> Simply type any movie or series name in a group where I am added.
-• <b>Inline Search:</b> Type <code>@{} movie_name</code> in any chat (use <code>| video</code> or <code>| document</code> to filter).
-• <b>/song</b> <i>name</i> (PM) — Download audio/MP3 from YouTube.
-• <b>/video</b> <i>name</i> — Download video/MP4 from YouTube.
-• <b>/start</b> — Start the bot or open a file link.
-• <b>/verification</b> — Check your 12-hour verification status.
-• <b>/ping</b> — Check bot latency and status."""
+<b>🔍 Searching</b>
+• <b>Group / PM Search:</b> Send any movie or series name (typos &amp; noise words are auto-cleaned!).
+• <b>Filter Bar:</b> Use <code>Quality</code> / <code>Language</code> buttons under results.
+• <b>Inline Mode:</b> Type <code>@{} movie_name</code> in any chat (add <code>| video</code> or <code>| document</code>).
 
-    ABOUT_TXT = """✯ <b>Bot Name:</b> {}
-✯ <b>Version:</b> <code>v{}</code>
-✯ <b>Purpose:</b> Fast movie &amp; media search bot for groups, PM, and inline queries."""
+<b>⚡ Quick Commands</b>
+• <code>/recent</code> — Latest 10 indexed files
+• <code>/top</code> — Most searched titles
+• <code>/request &lt;name&gt;</code> — Request a missing movie
+• <code>/id</code> — View user, chat &amp; message IDs
+• <code>/verification</code> — Check 12-hour access status
+• <code>/ping</code> — Latency &amp; uptime check
+<b>┗━━━━━━━━━━━━━━━━━━┛</b>"""
 
-    ADMIN_CMDS_TXT = """<b>🛠 Admin Commands (v{version})</b>
+    ABOUT_TXT = """<b>┏━━〔 ℹ️ 𝗔𝗕𝗢𝗨𝗧 〕━━┓</b>
+• <b>Name:</b> {}
+• <b>Version:</b> <code>v{}</code>
+• <b>Engine:</b> High-speed ranked search &amp; RAM caching
+• <b>Modes:</b> Group · PM · Inline
+<b>┗━━━━━━━━━━━━━━━━━━┛</b>"""
 
-• <code>/settings</code> — Live CAPS settings, intervals &amp; maintenance
-• <code>/stats</code> — Files, users, chats &amp; MongoDB storage
-• <code>/dbclean</code> — Size report, non-media &amp; junk clean
-• <code>/noaudio [limit|overnight|reset]</code> — Scan &amp; delete no-audio videos
-• <code>/index</code> — Index historical channel posts with criteria checks
+    ADMIN_CMDS_TXT = """<b>┏━━〔 🛠 𝗔𝗗𝗠𝗜𝗡 𝗖𝗢𝗠𝗠𝗔𝗡𝗗𝗦 · v{version} 〕━━┓</b>
+
+<b>⚙️ System &amp; Monitoring</b>
+• <code>/settings</code> — Live CAPS toggles, intervals &amp; maintenance
+• <code>/stats</code> — Accurate files, users, chats &amp; Atlas disk
+• <code>/admininfo</code> — RAM, cache hit-rate, uptime &amp; deploy info
+• <code>/logs</code> — Download error log file
+
+<b>📥 Indexing &amp; Cleanup</b>
+• <code>/index</code> — Index channel posts (with strict checks)
+• <code>/delete</code> — Delete replied file from DB
+• <code>/dbclean</code> — Size buckets, non-media &amp; junk cleanup
+• <code>/noaudio [limit|overnight|reset]</code> — 12h resumable no-audio scan
 • <code>/cleanpm</code> — Purge bot PM (up to 48h)
-• <code>/cleangroup</code> — Purge group (in-group or <code>/cleangroup &lt;id&gt;</code>)
-• <code>/ban</code> / <code>/tban</code> / <code>/unban</code> — Group ban (PM: bot DB ban)
-• <code>/mute</code> / <code>/tmute</code> / <code>/unmute</code> — Mute / unmute member
-• <code>/pin</code> / <code>/unpin</code> — Pin or unpin replied message
-• <code>/inkick</code> / <code>/dkick</code> / <code>/instatus</code> — Inactive &amp; deleted member tools
-• <code>/addpromo</code> / <code>/listpromo</code> / <code>/delpromo</code> — Promos
-• <code>/broadcast</code> / <code>/pinbroadcast</code> — User broadcast
-• <code>/grp_broadcast</code> / <code>/pin_grp_broadcast</code> — Group broadcast
-• <code>/disable</code> / <code>/enable</code> — Disable or enable group
-• <code>/channel</code> — Indexed channels | <code>/delete</code> — Delete file
-• <code>/users</code> / <code>/chats</code> — Export lists
-• <code>/invite</code> / <code>/leave</code> — Group access | <code>/logs</code> — Log file"""
+
+<b>👥 Group Suite (all in one)</b>
+• <code>/cleangroup</code> / <code>/purge</code> — Group, PM remote &amp; channel purge
+• <code>/ban</code> · <code>/tban</code> · <code>/unban</code> — Group ban (PM: bot DB ban)
+• <code>/mute</code> · <code>/tmute</code> · <code>/unmute</code> — Restrict or restore member
+• <code>/pin</code> · <code>/unpin</code> — Pin or unpin replied message
+• <code>/inkick</code> · <code>/dkick</code> · <code>/instatus</code> — Member cleanup &amp; stats
+• <code>/ginfo</code> · <code>/invite</code> · <code>/leave</code> · <code>/chats</code>
+• <code>/disable</code> · <code>/enable</code> — Disable or re-enable group
+
+<b>📢 Broadcast &amp; Promos</b>
+• <code>/broadcast</code> · <code>/pinbroadcast</code> — Concurrent user broadcast
+• <code>/grp_broadcast</code> · <code>/pin_grp_broadcast</code> — Group broadcast
+• <code>/addpromo</code> · <code>/listpromo</code> · <code>/delpromo</code> — Custom promos
+• <code>/users</code> · <code>/channel</code> — Export users / indexed channels
+<b>┗━━━━━━━━━━━━━━━━━━┛</b>"""
 
     FORCE_SUB_TEXT = (
-        "⚠️ **Membership Required**\n\n"
-        "Please join our updates channel below to verify your account and access files.\n"
-        "After joining, tap **Claim Access** to continue."
+        "<b>🔒 Membership Required</b>\n\n"
+        "Join our updates channel below to unlock file access.\n"
+        "After joining, tap <b>✅ Claim Access</b> to continue."
     )
 
-    STATUS_TXT = """<b>📊 Bot & Database Stats (Accurate)</b>
+    STATUS_TXT = """<b>┏━━〔 📊 𝗟𝗜𝗩𝗘 𝗦𝗧𝗔𝗧𝗜𝗦𝗧𝗜𝗖𝗦 〕━━┓</b>
 
-★ <b>Total Files:</b> <code>{files:,}</code> (<code>{files_size}</code>)
-★ <b>Total Users:</b> <code>{users:,}</code> (Banned: <code>{banned:,}</code>)
-★ <b>Today Users:</b> <code>{today_users:,}</code> | <b>Active Today:</b> <code>{active_users:,}</code>
-★ <b>Total Chats:</b> <code>{chats:,}</code> (Disabled: <code>{disabled:,}</code> | Today: <code>{today_chats:,}</code>)
+<b>📦 Media Index</b>
+• <b>Total Files:</b> <code>{files:,}</code> (<code>{files_size}</code>)
 
-<b>💾 MongoDB Storage:</b>
-• <b>Data Size:</b> <code>{data_size}</code>
-• <b>Index Size:</b> <code>{index_size}</code>
-• <b>Disk Used (Storage + Index):</b> <code>{disk_used}</code>
-• <b>Free (512 MB Atlas):</b> <code>{free_size}</code>"""
+<b>👥 Audience</b>
+• <b>Users:</b> <code>{users:,}</code> (Banned: <code>{banned:,}</code>)
+• <b>Today New:</b> <code>{today_users:,}</code> · <b>Active Today:</b> <code>{active_users:,}</code>
+• <b>Groups:</b> <code>{chats:,}</code> (Disabled: <code>{disabled:,}</code> · Today: <code>{today_chats:,}</code>)
 
-    VERIFY_MSG = """Hey {a} 💕
+<b>💾 MongoDB Atlas (512 MB M0)</b>
+• <b>Data:</b> <code>{data_size}</code> · <b>Index:</b> <code>{index_size}</code>
+• <b>Disk Used:</b> <code>{disk_used}</code> · <b>Free:</b> <code>{free_size}</code>
+<b>┗━━━━━━━━━━━━━━━━━━┛</b>"""
 
-Your verification token has expired. Please verify once to unlock unlimited access for the next <b>12 hours</b>.
+    VERIFY_MSG = """<b>🔐 Quick Verification</b>
 
-⏳ <b>Validity:</b> 12 hours"""
+Hey {a}, your 12-hour access pass has expired.
+Tap <b>Verify</b> below to unlock unlimited downloads.
 
-    VERIFY_SUC = """Congratulations {a}! 🎉
+⏳ <b>Validity:</b> <code>12 hours</code>"""
 
-Your verification is complete. You now have unlimited access for the next <b>12 hours</b>."""
+    VERIFY_SUC = """<b>✅ Verification Complete</b>
 
-    FILE_MSG = """<b>Hey 👋 {}</b> 😍
+Welcome back, {a}!
+Unlimited access is now unlocked for the next <b>12 hours</b>. 🎉"""
 
-<b>📫 Your File is Ready</b>
+    FILE_MSG = """<b>┏━━〔 🎬 𝗙𝗜𝗟𝗘 𝗥𝗘𝗔𝗗𝗬 〕━━┓</b>
+Hey {}!
 
-<b>📂 Fɪʟᴇ Nᴀᴍᴇ:</b> <code>{}</code>
+📂 <b>Name:</b> <code>{}</code>
+💾 <b>Size:</b> <code>{}</code>
+<b>┗━━━━━━━━━━━━━━━━━━┛</b>
+<i>Tap below to download or save a copy in your PM.</i>"""
 
-<b>⚙️ Fɪʟᴇ Sɪᴢᴇ:</b> <b>{}</b>"""
+    CHANNEL_CAP = """<b>📂 {title}</b>
+<b>💾 Size:</b> <code>{size}</code> · <b>Requested by:</b> {mention}
 
-    CHANNEL_CAP = """<b>Hey 👋 {}</b> 😍
+⏳ <b>Auto-deletes in {delay} min</b> — forward to <b>Saved Messages</b> or tap <b>Save to My PM</b> to keep it.
 
-<code>{}</code>
+<i>© {source}</i>"""
 
-<b>Dᴜᴇ ᴛᴏ ᴄᴏᴘʏʀɪɢʜᴛ, ᴛʜɪs ғɪʟᴇ ᴡɪʟʟ ʙᴇ ᴅᴇʟᴇᴛᴇᴅ ғʀᴏᴍ ʜᴇʀᴇ ɪɴ 10 ᴍɪɴᴜᴛᴇs. Pʟᴇᴀsᴇ ғᴏʀᴡᴀʀᴅ ɪᴛ ᴛᴏ Sᴀᴠᴇᴅ Mᴇssᴀɢᴇs ʙᴇғᴏʀᴇ ᴅᴏᴡɴʟᴏᴀᴅɪɴɢ!</b>
+    LOG_TEXT_G = """<b>#NewGroup</b> 🆕
 
-<b>© Powered by {}</b>"""
+• <b>Group:</b> {a}
+• <b>ID:</b> <code>{b}</code> · <b>UN:</b> {c}
+• <b>Members:</b> <code>{d:,}</code> · <b>Total Groups:</b> <code>{e:,}</code> (Today: <code>{f:,}</code>)
+• <b>Date:</b> <code>{g}</code> · <b>Time:</b> <code>{h}</code>
+• <b>Added By:</b> {i} · <b>Bot:</b> @{j}"""
 
-    LOG_TEXT_G = """#NewGroup 😎
+    LOG_TEXT_P = """<b>#NewUser</b> ✨
 
-<b>Group:</b> {a}
-<b>Group ID:</b> <code>{b}</code>
-<b>Group UN:</b> {c}
+• <b>ID:</b> <code>{a}</code> · <b>Name:</b> {b} · <b>UN:</b> {c}
+• <b>Total Users:</b> <code>{d:,}</code> (Today: <code>{e:,}</code>)
+• <b>Date:</b> <code>{f}</code> · <b>Time:</b> <code>{g}</code> · <b>Bot:</b> @{h}"""
 
-<b>Total Members:</b> <code>{d:,}</code>
-<b>Total Groups:</b> <code>{e:,}</code>
-<b>Today Groups:</b> <code>{f:,}</code>
+    REPORT_TXT = """<b>#Daily_Report</b> 📅
 
-<b>Date:</b> <code>{g}</code>
-<b>Time:</b> <code>{h}</code>
-
-<b>Added By:</b> {i}
-<b>Bot:</b> @{j}
-
-#{j}"""
-
-    LOG_TEXT_P = """#NewUsers 😀
-
-<b>ID:</b> <code>{a}</code>
-<b>Name:</b> {b}
-<b>Username:</b> {c}
-
-<b>Total Users:</b> <code>{d}</code>
-<b>Today Users:</b> <code>{e}</code>
-
-<b>Date:</b> <code>{f}</code>
-<b>Time:</b> <code>{g}</code>
-
-<b>Bot:</b> @{h}"""
-
-    REPORT_TXT = """#Daily_Report
-
-<b>📅 Date:</b> <code>{a}</code>
-<b>⏰ Time:</b> <code>{c}</code>
-
-<b>📊 Totals</b>
-• Total Users: <code>{d:,}</code>
-• Total Chats: <code>{e:,}</code>
-
-<b>🆕 Today ({b})</b>
-• New Users: <code>{f:,}</code>
-• New Chats: <code>{g:,}</code>
-
-<b>⚡ Daily Active ({b})</b>
-• Active Users: <code>{h:,}</code>
-• Active Percentage: <code>{i:.2f}%</code>
+• <b>Date:</b> <code>{a}</code> · <b>Time:</b> <code>{c}</code>
+• <b>Total Users:</b> <code>{d:,}</code> · <b>Total Chats:</b> <code>{e:,}</code>
+• <b>New Today ({b}):</b> <code>{f:,}</code> users · <code>{g:,}</code> chats
+• <b>Active Today:</b> <code>{h:,}</code> (<code>{i:.2f}%</code>)
 
 #{j}"""
 
-    RESTART_TXT = """#Restarted
+    RESTART_TXT = """<b>#Restarted</b> 🔄
 
-🔄 <b>Bot Restarted!</b>
-🤖 <b>Bot:</b> {bot_name} (@{username})
-📅 <b>Date:</b> <code>{date}</code>
-⏰ <b>Time:</b> <code>{time}</code> (<code>Asia/Kolkata</code>)
-⚡ <b>Build:</b> <code>v{version}</code>
-📦 <b>Repo:</b> <code>{repo}</code> (<code>{branch}</code>)
-🔖 <b>Commit:</b> <code>{commit}</code>
+• <b>Bot:</b> {bot_name} (@{username})
+• <b>Build:</b> <code>v{version}</code>
+• <b>Repo:</b> <code>{repo}</code> (<code>{branch}</code>)
+• <b>Commit:</b> <code>{commit}</code>
+• <b>Time:</b> <code>{date} {time}</code> (<code>IST</code>)
 
-📊 <b>Live Counts:</b>
-• Files: <code>{files:,}</code>
-• Users: <code>{users:,}</code>
-• Chats: <code>{chats:,}</code>
-
-⚙️ <b>Active Config:</b>
-• Verify: <code>{verify}</code> | PM Filter: <code>{pm_filter}</code>
-• Caption Filter: <code>{caption_filter}</code> | Protect: <code>{protect}</code>
-• Indexed Channels: <code>{channels}</code>
+<b>📊 Counts:</b> <code>{files:,}</code> files · <code>{users:,}</code> users · <code>{chats:,}</code> chats
+<b>⚙️ Config:</b> Verify <code>{verify}</code> · PM <code>{pm_filter}</code> · Caption <code>{caption_filter}</code> · Protect <code>{protect}</code> · Channels <code>{channels}</code>
 
 #{username}"""
 

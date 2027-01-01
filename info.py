@@ -62,12 +62,11 @@ P_TTI_SHOW_OFF = is_enabled(environ.get('P_TTI_SHOW_OFF'), False)
 SINGLE_BUTTON = is_enabled(environ.get('SINGLE_BUTTON'), True)
 PM_FILTER_ON = is_enabled(environ.get('PM_FILTER_ON'), True)
 CUSTOM_FILE_CAPTION = environ.get("CUSTOM_FILE_CAPTION", None)
-BATCH_FILE_CAPTION = environ.get("BATCH_FILE_CAPTION", CUSTOM_FILE_CAPTION)
 SPELL_CHECK_REPLY = is_enabled(environ.get("SPELL_CHECK_REPLY"), True)
 PROTECT_CONTENT = is_enabled(environ.get('PROTECT_CONTENT'), False)
 AUTO_DELETE = is_enabled(environ.get('AUTO_DELETE'), False)
 
-BOT_VERSION = "6.3.0"
+BOT_VERSION = "6.4.0"
 
 LOG_STR = f"v{BOT_VERSION} Boot Configurations:\n"
 LOG_STR += f"P_TTI_SHOW_OFF={P_TTI_SHOW_OFF} | SINGLE_BUTTON={SINGLE_BUTTON} | PM_FILTER_ON={PM_FILTER_ON}\n"

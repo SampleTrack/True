@@ -1,4 +1,6 @@
-from pyrogram import Client, filters
+import html
+
+from pyrogram import Client, enums, filters
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from database.users_chats_db import db
@@ -36,8 +38,9 @@ async def grp_bd(bot, message):
         text=(
             "CHAT NOT ALLOWED 🐞\n\n"
             "My admins has restricted me from working here ! "
-            f"If you want to know more about it contact support..\nReason : <code>{reason}</code>."
+            f"If you want to know more about it contact support..\nReason : <code>{html.escape(str(reason))}</code>."
         ),
+        parse_mode=enums.ParseMode.HTML,
         reply_markup=reply_markup,
     )
     try:

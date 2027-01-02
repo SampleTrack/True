@@ -10,11 +10,12 @@ from pyrogram.errors import FloodWait, PeerIdInvalid, UserIsBlocked
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from database.users_chats_db import db, ist_now
-from info import ADMINS, LOG_CHANNEL
+from info import ADMINS, LOG_CHANNEL, PROTECT_CONTENT
 from utils import (
     build_admin_settings_markup,
     build_admin_settings_text,
     get_bot_setting,
+    get_setting_tab,
     get_size,
     refresh_bot_settings,
     safe_edit_or_replace,
@@ -115,7 +116,7 @@ async def send_promo_cycle(client: Client) -> int:
         await asyncio.sleep(0.5)
 
     await db.set_last_promo_at(time.time())
-    await _send_copy_to_admin_log(client, f"📢 <b>Auto-Promo Sent ({sent} groups):</b>\n\n{text}", reply_markup=markup)
+    await _send_copy_to_admin_log(client, f"<b>📢 Auto-Promo Sent ({sent} groups)</b>\n\n<blockquote>{text}</blockquote>", reply_markup=markup)
     return sent
 
 
@@ -150,16 +151,17 @@ async def _notify_worker(client: Client):
             latest_name, latest_size, latest_id = batch[-1]
             safe_name = html.escape(str(latest_name))
             extra = len(batch) - 1
-            extra_line = f"\n➕ <i>+{extra} more file(s) just added!</i>" if extra > 0 else ""
+            extra_line = f"\n➕ <i>+{extra} more file(s) added</i>" if extra > 0 else ""
 
             msg_text = (
-                "🆕 <b>New File Added!</b>\n\n"
-                f"📂 <b>Name:</b> <code>{safe_name}</code>\n"
-                f"⚙️ <b>Size:</b> <b>{get_size(latest_size)}</b>"
-                f"{extra_line}"
+                "<b>🆕 New File Added</b>\n\n"
+                f"<blockquote>📂 <b>Name:</b> <code>{safe_name}</code>\n"
+                f"💾 <b>Size:</b> <code>{get_size(latest_size)}</code>"
+                f"{extra_line}</blockquote>"
             )
+            pre = "filep" if get_bot_setting('PROTECT_CONTENT', PROTECT_CONTENT) else "file"
             markup = InlineKeyboardMarkup([
-                [InlineKeyboardButton("📥 Get File", url=f"https://t.me/{temp.U_NAME}?start=file_{latest_id}")]
+                [InlineKeyboardButton("📂 Get File in Channel", url=f"https://t.me/{temp.U_NAME}?start={pre}_{latest_id}")]
             ])
 
             u_limit = int(get_bot_setting('NOTIFY_USERS_LIMIT', 5) or 5)
@@ -231,9 +233,9 @@ async def bot_settings_command(client, message):
     if message.chat.type != enums.ChatType.PRIVATE:
         return await message.reply_text("⚙️ Please use <code>/settings</code> in PM so only admins see controls.", parse_mode=enums.ParseMode.HTML)
     await message.reply_text(
-        build_admin_settings_text(),
+        build_admin_settings_text("search"),
         parse_mode=enums.ParseMode.HTML,
-        reply_markup=build_admin_settings_markup(),
+        reply_markup=build_admin_settings_markup("search"),
     )
 
 
@@ -244,22 +246,29 @@ async def bot_settings_callback(client, query):
         return await query.answer()
     _, action, key = parts
 
-    if action == "toggle":
+    active_tab = "search"
+    if action == "tab":
+        active_tab = key
+        await query.answer()
+    elif action == "toggle":
         upper_key = key.upper()
         new_val = not bool(get_bot_setting(upper_key, False))
         await set_bot_setting(upper_key, new_val)
+        active_tab = get_setting_tab(upper_key)
         await query.answer(f"{upper_key} = {'ON' if new_val else 'OFF'}")
     elif action == "cycle" and key == "DELETE_DELAY_MIN":
         choices = [5, 10, 15, 30]
         cur = get_bot_setting('DELETE_DELAY_MIN', 10)
         nxt = choices[(choices.index(cur) + 1) % len(choices)] if cur in choices else 10
         await set_bot_setting('DELETE_DELAY_MIN', nxt)
+        active_tab = "delivery"
         await query.answer(f"DELETE_DELAY_MIN = {nxt}m")
     elif action == "cycle" and key == "PROMO_INTERVAL_HOURS":
         choices = [2, 4, 6, 12, 24]
         cur = get_bot_setting('PROMO_INTERVAL_HOURS', 4)
         nxt = choices[(choices.index(cur) + 1) % len(choices)] if cur in choices else 4
         await set_bot_setting('PROMO_INTERVAL_HOURS', nxt)
+        active_tab = "access"
         await query.answer(f"PROMO_INTERVAL_HOURS = {nxt}h")
     elif action == "cycle" and key == "NOTIFY_LIMITS":
         presets = [(3, 2), (5, 3), (10, 5), (15, 8)]
@@ -267,9 +276,11 @@ async def bot_settings_callback(client, query):
         nxt_u, nxt_g = presets[(presets.index(cur) + 1) % len(presets)] if cur in presets else (5, 3)
         await set_bot_setting('NOTIFY_USERS_LIMIT', nxt_u)
         await set_bot_setting('NOTIFY_GROUPS_LIMIT', nxt_g)
-        await query.answer(f"Notify limits: {nxt_u} users, {nxt_g} groups")
+        active_tab = "access"
+        await query.answer(f"Notify batch: {nxt_u} users, {nxt_g} groups")
     elif action == "reset":
         temp.BOT_SETTINGS = await db.reset_bot_settings()
+        active_tab = "system"
         await query.answer("Settings reset to defaults!")
     elif action == "promo_now":
         sent = await send_promo_cycle(client)
@@ -277,8 +288,8 @@ async def bot_settings_callback(client, query):
 
     await safe_edit_or_replace(
         query.message,
-        build_admin_settings_text(),
-        reply_markup=build_admin_settings_markup(),
+        build_admin_settings_text(active_tab),
+        reply_markup=build_admin_settings_markup(active_tab),
         parse_mode=enums.ParseMode.HTML,
     )
 
@@ -291,7 +302,7 @@ async def add_promo_command(client, message):
         return await message.reply("Usage: <code>/addpromo Your promo text here</code>", parse_mode=enums.ParseMode.HTML)
     text = message.text.split(None, 1)[1].strip()
     total = await db.add_promo_text(text)
-    await message.reply(f"✅ Promo text added! Total custom promos: <code>{total}</code>", parse_mode=enums.ParseMode.HTML)
+    await message.reply(f"✓ <b>Promo added!</b> Total custom promos: <code>{total}</code>", parse_mode=enums.ParseMode.HTML)
 
 
 @Client.on_message(filters.command('listpromo') & filters.private & filters.user(ADMINS))
@@ -299,10 +310,12 @@ async def list_promo_command(client, message):
     texts = await db.get_promo_texts()
     if not texts:
         return await message.reply("No custom promo texts saved. Use <code>/addpromo &lt;text&gt;</code> to add one.", parse_mode=enums.ParseMode.HTML)
-    out = "<b>📢 Custom Promo Texts:</b>\n\n"
-    for idx, t in enumerate(texts, 1):
-        out += f"{idx}. {html.escape(t[:120])}\n"
-    out += "\n<i>Use /delpromo &lt;number&gt; to remove one.</i>"
+    items = [f"{idx}. {html.escape(t[:120])}" for idx, t in enumerate(texts, 1)]
+    out = (
+        "<b>📢 Custom Promo Texts</b>\n\n"
+        f"<blockquote>{chr(10).join(items)}</blockquote>\n\n"
+        "<i>Use <code>/delpromo &lt;number&gt;</code> to remove one.</i>"
+    )
     await message.reply(out, parse_mode=enums.ParseMode.HTML)
 
 
@@ -312,6 +325,6 @@ async def del_promo_command(client, message):
         return await message.reply("Usage: <code>/delpromo &lt;number&gt;</code>", parse_mode=enums.ParseMode.HTML)
     idx = int(message.command[1]) - 1
     if await db.delete_promo_text(idx):
-        await message.reply("✅ Custom promo text deleted.")
+        await message.reply("✓ Custom promo text deleted.")
     else:
-        await message.reply("❌ Invalid promo number.")
+        await message.reply("✕ Invalid promo number.")

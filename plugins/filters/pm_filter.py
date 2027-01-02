@@ -1,7 +1,6 @@
 import asyncio
 import html
 import logging
-import math
 
 from pyrogram import Client, enums, filters
 from pyrogram.errors import BadRequest, MessageNotModified, PeerIdInvalid, UserIsBlocked
@@ -14,7 +13,6 @@ from info import (
     ADMINS,
     AUTH_CHANNEL,
     FILE_CHANNEL,
-    FILE_FORWARD,
     HOW_TO_VERIFY,
     IS_VERIFY,
     PM_FILTER_ON,
@@ -23,11 +21,14 @@ from info import (
 from utils import (
     DEL_INFO_ALERT,
     TTLCache,
-    build_filter_rows,
+    build_delivery_notice_markup,
+    build_force_sub_markup,
+    build_search_markup,
     check_verification,
     deliver_to_file_channel,
-    generate_file_buttons,
+    format_search_caption,
     get_bot_setting,
+    get_force_sub_link,
     get_size,
     get_spell_suggestions,
     get_token,
@@ -56,28 +57,20 @@ def _pm_delay() -> int:
 
 
 def _build_pm_markup(files, key: str, user_id: int, offset: int, n_offset, total: int, quality=None, lang=None, menu=None):
-    btn = generate_file_buttons(files, "pmfile", bool(get_bot_setting('SINGLE_BUTTON', True)))
-    total_pages = max(1, math.ceil(int(total) / 10))
-    current_page = (offset // 10) + 1
-    nav_row = []
-    if offset > 0:
-        nav_row.append(InlineKeyboardButton("⏪ BACK", callback_data=f"pmnext_{user_id}_{key}_{max(0, offset - 10)}"))
-    nav_row.append(InlineKeyboardButton(f"📃 {current_page} / {total_pages}", callback_data="pm_pages"))
-    if str(n_offset).isdigit() and int(n_offset) > 0:
-        nav_row.append(InlineKeyboardButton("NEXT ⏩", callback_data=f"pmnext_{user_id}_{key}_{n_offset}"))
-    btn.append(nav_row)
-    btn.extend(build_filter_rows(key, quality=quality, lang=lang, menu=menu))
-    return InlineKeyboardMarkup(btn)
-
-
-def _format_pm_caption(query_text: str, total: int, quality=None, lang=None) -> str:
-    tags = []
-    if quality:
-        tags.append(quality.upper() if quality != "2160p" else "4K")
-    if lang:
-        tags.append(lang.upper())
-    tag_str = f" · <code>{' | '.join(tags)}</code>" if tags else ""
-    return f"<b>🔍 Results for:</b> <code>{html.escape(str(query_text))}</code>{tag_str}\n<i>Found <b>{total:,}</b> matching files</i>"
+    return build_search_markup(
+        files,
+        key=key,
+        req=user_id,
+        offset=offset,
+        n_offset=n_offset,
+        total=total,
+        next_prefix="pmnext",
+        file_prefix="pmfile",
+        quality=quality,
+        lang=lang,
+        menu=menu,
+        pages_cb="pm_pages",
+    )
 
 
 @Client.on_message(filters.private & filters.text & filters.incoming & ~filters.regex(r'^/'))
@@ -128,7 +121,7 @@ async def execute_pm_filter(client, message, search, spoll_string=None):
     markup = _build_pm_markup(files, key, user_id, 0, offset, total_results)
     result_msg = await client.send_message(
         chat_id=message.chat.id,
-        text=_format_pm_caption(target_search, total_results),
+        text=format_search_caption(target_search, total_results),
         parse_mode=enums.ParseMode.HTML,
         reply_markup=markup,
         reply_to_message_id=message.id,
@@ -140,13 +133,13 @@ async def execute_pm_filter(client, message, search, spoll_string=None):
 @Client.on_callback_query(filters.regex(r"^pmnext_"))
 async def pm_next_page(bot, query):
     if not get_bot_setting('PM_FILTER_ON', PM_FILTER_ON) and query.from_user.id not in ADMINS:
-        return await query.answer("PM Filter is currently disabled.", show_alert=True)
+        return await query.answer("PM Search is currently disabled.", show_alert=True)
     parts = query.data.split("_")
     if len(parts) != 4:
         return await query.answer("Invalid navigation button.", show_alert=True)
     _, req, key, offset_str = parts
     if query.from_user.id != int(req):
-        return await query.answer("This menu is locked to the original searcher.", show_alert=True)
+        return await query.answer("This search menu belongs to another user.", show_alert=True)
     state = PM_BUTTONS.get(key)
     if not state:
         return await query.answer("Search session expired. Please search again.", show_alert=True)
@@ -155,7 +148,7 @@ async def pm_next_page(bot, query):
     files, n_offset, total = await get_search_results(state["q"], offset=offset, quality=state["quality"], lang=state["lang"])
     if not files:
         return await query.answer("No more files found.")
-    markup = _build_pm_markup(files, key, int(req), offset, n_offset, total, quality=state["quality"], lang=state["lang"])
+    markup = _build_pm_markup(files, key, int(req), offset, n_offset, total, quality=state["quality"], lang=state["lang"], menu=state.get("menu"))
     try:
         await query.edit_message_reply_markup(reply_markup=markup)
     except MessageNotModified:
@@ -165,7 +158,7 @@ async def pm_next_page(bot, query):
 
 @Client.on_callback_query(filters.regex(r"^(fmenu|fset)#"))
 async def filter_bar_callback(client, query):
-    # Shared by group menus (key doesn't start with pm-) and PM menus (key starts with pm-)
+    """Shared Quality / Language filter handler for both Group and PM menus."""
     parts = query.data.split("#", 2)
     if len(parts) != 3:
         return await query.answer()
@@ -181,23 +174,24 @@ async def filter_bar_callback(client, query):
     if state.get("req") not in (0, query.from_user.id):
         return await query.answer("This is not your search menu!", show_alert=True)
 
+    def _markup_for(files_list, n_off, tot, q, lng, menu_val):
+        if is_pm:
+            return _build_pm_markup(files_list, key, state["req"], 0, n_off, tot, q, lng, menu=menu_val)
+        pre = 'filep' if get_bot_setting('PROTECT_CONTENT', PROTECT_CONTENT) else 'file'
+        return build_search_markup(files_list, key, state["req"], 0, n_off, tot, "next", pre, q, lng, menu=menu_val, pages_cb="pages")
+
     if kind == "fmenu":
         menu = None if state.get("menu") == val else val
         state["menu"] = menu
         cache[key] = state
         files, n_offset, total = await get_search_results(state["q"], offset=0, quality=state["quality"], lang=state["lang"])
-        if is_pm:
-            markup = _build_pm_markup(files, key, state["req"], 0, n_offset, total, state["quality"], state["lang"], menu=menu)
-        else:
-            from plugins.filters.gm_filter import build_gm_markup
-            markup = build_gm_markup(files, key, state["req"], 0, n_offset, total, state["quality"], state["lang"], menu=menu)
+        markup = _markup_for(files, n_offset, total, state["quality"], state["lang"], menu)
         try:
             await query.edit_message_reply_markup(reply_markup=markup)
         except MessageNotModified:
             pass
         return await query.answer()
 
-    # kind == "fset"
     new_q, new_l = state["quality"], state["lang"]
     if val == "clear":
         new_q, new_l = None, None
@@ -217,13 +211,8 @@ async def filter_bar_callback(client, query):
     state["menu"] = None
     cache[key] = state
 
-    if is_pm:
-        markup = _build_pm_markup(files, key, state["req"], 0, n_offset, total, new_q, new_l)
-        cap = _format_pm_caption(state["q"], total, new_q, new_l)
-    else:
-        from plugins.filters.gm_filter import build_gm_markup, format_gm_caption
-        markup = build_gm_markup(files, key, state["req"], 0, n_offset, total, new_q, new_l)
-        cap = format_gm_caption(state["q"], total, new_q, new_l)
+    markup = _markup_for(files, n_offset, total, new_q, new_l, None)
+    cap = format_search_caption(state["q"], total, new_q, new_l)
     try:
         await query.message.edit_text(cap, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
     except MessageNotModified:
@@ -237,8 +226,20 @@ async def pm_file_delivery(client, query):
         return await query.answer("🛠️ Bot is currently under maintenance.", show_alert=True)
     _, file_id = query.data.split("#", 1)
     user_id = query.from_user.id
-    if AUTH_CHANNEL and not await is_subscribed(client, query):
-        return await query.answer("Please join our updates channel first!", show_alert=True)
+    protect = bool(get_bot_setting('PROTECT_CONTENT', PROTECT_CONTENT))
+
+    if AUTH_CHANNEL and not await is_subscribed(client, query, force_refresh=True):
+        try:
+            invite_link = await get_force_sub_link(client)
+            claim_pre = "checksubp" if protect else "checksub"
+            await query.message.reply_text(
+                text=script.FORCE_SUB_TEXT,
+                reply_markup=build_force_sub_markup(invite_link, f"{claim_pre}#{file_id}"),
+                parse_mode=enums.ParseMode.HTML,
+            )
+            return await query.answer("Join our updates channel first.")
+        except Exception:
+            return await query.answer("Please join our updates channel first!", show_alert=True)
 
     files_ = await get_file_details(file_id)
     if not files_:
@@ -251,20 +252,22 @@ async def pm_file_delivery(client, query):
         token_url = await get_token(client, query.from_user, f"https://telegram.me/{temp.U_NAME}?start=", file_id)
         if not token_url:
             return await query.answer("Verification temporarily unavailable.", show_alert=True)
+        row = [InlineKeyboardButton("✅ Verify Now", url=token_url)]
+        if HOW_TO_VERIFY:
+            row.append(InlineKeyboardButton("📖 How to Verify", url=HOW_TO_VERIFY))
         verify_msg = await client.send_message(
             chat_id=user_id,
             text=script.VERIFY_MSG.format(a=query.from_user.mention),
             parse_mode=enums.ParseMode.HTML,
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Verify Now", url=token_url), InlineKeyboardButton("❓ How To Verify", url=HOW_TO_VERIFY)]]),
+            reply_markup=InlineKeyboardMarkup([row]),
         )
         if get_bot_setting('AUTO_DELETE', False):
             asyncio.create_task(safe_delete(verify_msg, _pm_delay()))
-        return await query.answer("Verification required! Check PM.", show_alert=True)
+        return await query.answer("Verification required! Check below.", show_alert=True)
 
     if not FILE_CHANNEL:
         return await query.answer("File delivery channel is not configured. Files are never sent in bot PM.", show_alert=True)
 
-    protect = bool(get_bot_setting('PROTECT_CONTENT', PROTECT_CONTENT))
     try:
         file_send = await deliver_to_file_channel(
             client,
@@ -278,12 +281,9 @@ async def pm_file_delivery(client, query):
         info_msg = await query.message.reply_text(
             script.FILE_MSG.format(query.from_user.mention, safe_title, size),
             parse_mode=enums.ParseMode.HTML,
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton('📥 Download Link', url=file_send.link)],
-                [InlineKeyboardButton("⚠️ Help", url=FILE_FORWARD)],
-            ]),
+            reply_markup=build_delivery_notice_markup(file_send.link),
         )
-        await query.answer('File ready!')
+        await query.answer('Ready in channel!')
         if get_bot_setting('AUTO_DELETE', False):
             asyncio.create_task(safe_delete(info_msg, _pm_delay()))
     except BadRequest as e:
@@ -331,15 +331,15 @@ async def pm_spell_check_handler(client, msg):
         return
     movielist = await get_spell_suggestions(msg.text)
     if not movielist:
-        err = await msg.reply("No matching titles found. Try <code>/request Movie Name</code>!", parse_mode=enums.ParseMode.HTML)
+        err = await msg.reply("No matching titles found. Try <code>/request Movie Name</code>.", parse_mode=enums.ParseMode.HTML)
         asyncio.create_task(safe_delete(err, 10))
         return
     user = msg.from_user.id
     btn = [[InlineKeyboardButton(text=f"🔎 {movie}", callback_data=f"pmspolling#{user}#{idx}")] for idx, movie in enumerate(movielist)]
-    btn.append([InlineKeyboardButton(text="✖ Close", callback_data=f'pmspolling#{user}#close_pm_spell')])
+    btn.append([InlineKeyboardButton(text="✕ Close", callback_data=f"pmspolling#{user}#close_pm_spell")])
     reply_msg = await client.send_message(
         chat_id=msg.chat.id,
-        text="<b>🤔 No exact match — did you mean:</b>",
+        text="<b>🔍 Did you mean?</b>\n\n<blockquote>No exact match found. Select a close title below:</blockquote>",
         parse_mode=enums.ParseMode.HTML,
         reply_markup=InlineKeyboardMarkup(btn),
         reply_to_message_id=msg.id,

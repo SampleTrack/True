@@ -1,7 +1,6 @@
 import asyncio
 import html
 import logging
-import math
 import re
 
 from pyrogram import Client, enums, filters
@@ -11,20 +10,23 @@ from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMa
 from Script import script
 from database.ia_filterdb import delete_file_by_id, get_file_details, get_search_results
 from database.users_chats_db import db
-from info import ADMINS, AUTH_CHANNEL, BOT_VERSION, FILE_CHANNEL, FILE_FORWARD, HOW_TO_VERIFY, IS_VERIFY
+from info import ADMINS, AUTH_CHANNEL, BOT_VERSION, FILE_CHANNEL, HOW_TO_VERIFY, IS_VERIFY, PROTECT_CONTENT
 from plugins.core.commands import build_recent_payload, build_top_payload
 from utils import (
     TTLCache,
     build_admin_info_text,
     build_admin_settings_markup,
     build_admin_settings_text,
-    build_filter_rows,
+    build_delivery_notice_markup,
+    build_force_sub_markup,
     build_home_screen,
     build_live_stats_text,
+    build_search_markup,
     check_verification,
     deliver_to_file_channel,
-    generate_file_buttons,
+    format_search_caption,
     get_bot_setting,
+    get_force_sub_link,
     get_size,
     get_spell_suggestions,
     get_token,
@@ -72,34 +74,46 @@ def _gm_delay() -> int:
 
 
 def build_gm_markup(files, key: str, req: int, offset: int, n_offset, total: int, quality=None, lang=None, menu=None):
-    pre = 'filep' if get_bot_setting('PROTECT_CONTENT', False) else 'file'
-    btn = generate_file_buttons(files, pre, bool(get_bot_setting('SINGLE_BUTTON', True)))
-    total_pages = max(1, math.ceil(int(total) / 10))
-    current_page = (offset // 10) + 1
-    nav_row = []
-    if offset > 0:
-        nav_row.append(InlineKeyboardButton("⏪ BACK", callback_data=f"next_{req}_{key}_{max(0, offset - 10)}"))
-    nav_row.append(InlineKeyboardButton(f"📃 {current_page} / {total_pages}", callback_data="pages"))
-    if str(n_offset).isdigit() and int(n_offset) > 0:
-        nav_row.append(InlineKeyboardButton("NEXT ⏩", callback_data=f"next_{req}_{key}_{n_offset}"))
-    btn.append(nav_row)
-    btn.extend(build_filter_rows(key, quality=quality, lang=lang, menu=menu))
-    return InlineKeyboardMarkup(btn)
-
-
-def format_gm_caption(query_text: str, total: int, quality=None, lang=None) -> str:
-    tags = []
-    if quality:
-        tags.append(quality.upper() if quality != "2160p" else "4K")
-    if lang:
-        tags.append(lang.upper())
-    tag_str = f" · <code>{' | '.join(tags)}</code>" if tags else ""
-    return f"<b>🔍 Results for:</b> <code>{html.escape(str(query_text))}</code>{tag_str}\n<i>Found <b>{total:,}</b> matching files</i>"
+    pre = 'filep' if get_bot_setting('PROTECT_CONTENT', PROTECT_CONTENT) else 'file'
+    return build_search_markup(
+        files,
+        key=key,
+        req=req,
+        offset=offset,
+        n_offset=n_offset,
+        total=total,
+        next_prefix="next",
+        file_prefix=pre,
+        quality=quality,
+        lang=lang,
+        menu=menu,
+        pages_cb="pages",
+    )
 
 
 async def deliver_file(client, query, file_id, ident):
-    if AUTH_CHANNEL and not await is_subscribed(client, query):
-        return await query.answer("Please join our updates channel first!", show_alert=True)
+    is_claim = ident in ("checksub", "checksubp")
+    is_protected = ident in ("filep", "checksubp") or bool(get_bot_setting('PROTECT_CONTENT', PROTECT_CONTENT))
+
+    if AUTH_CHANNEL and not await is_subscribed(client, query, force_refresh=True):
+        if is_claim:
+            return await query.answer("Please join our updates channel first, then tap Claim Access.", show_alert=True)
+        in_pm = bool(query.message and query.message.chat.type == enums.ChatType.PRIVATE)
+        if in_pm:
+            try:
+                invite_link = await get_force_sub_link(client)
+                claim_pre = "checksubp" if is_protected else "checksub"
+                await query.message.reply_text(
+                    text=script.FORCE_SUB_TEXT,
+                    reply_markup=build_force_sub_markup(invite_link, f"{claim_pre}#{file_id}"),
+                    parse_mode=enums.ParseMode.HTML,
+                )
+                return await query.answer("Join our updates channel first.")
+            except Exception:
+                pass
+        start_pre = "filep" if is_protected else "file"
+        return await query.answer(url=f"https://t.me/{temp.U_NAME}?start={start_pre}_{file_id}")
+
     files_ = await get_file_details(file_id)
     if not files_:
         return await query.answer('No such file exists.', show_alert=True)
@@ -112,12 +126,15 @@ async def deliver_file(client, query, file_id, ident):
         token_url = await get_token(client, query.from_user, f"https://telegram.me/{temp.U_NAME}?start=", file_id)
         if not token_url:
             return await query.answer("Verification service temporarily unavailable.", show_alert=True)
+        row = [InlineKeyboardButton("✅ Verify Now", url=token_url)]
+        if HOW_TO_VERIFY:
+            row.append(InlineKeyboardButton("📖 How to Verify", url=HOW_TO_VERIFY))
         try:
             verify_msg = await client.send_message(
                 chat_id=query.from_user.id,
                 text=script.VERIFY_MSG.format(a=query.from_user.mention),
                 parse_mode=enums.ParseMode.HTML,
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Verify Now", url=token_url), InlineKeyboardButton("❓ How To Verify", url=HOW_TO_VERIFY)]]),
+                reply_markup=InlineKeyboardMarkup([row]),
             )
             if get_bot_setting('AUTO_DELETE', False):
                 asyncio.create_task(safe_delete(verify_msg, _gm_delay()))
@@ -125,13 +142,13 @@ async def deliver_file(client, query, file_id, ident):
         except (UserIsBlocked, PeerIdInvalid):
             return await query.answer(url=f"https://t.me/{temp.U_NAME}?start={ident}_{file_id}")
 
-    if get_bot_setting('P_TTI_SHOW_OFF', False):
-        return await query.answer(url=f"https://t.me/{temp.U_NAME}?start={ident}_{file_id}")
+    if get_bot_setting('P_TTI_SHOW_OFF', False) and query.message and query.message.chat.type != enums.ChatType.PRIVATE:
+        start_pre = "filep" if is_protected else "file"
+        return await query.answer(url=f"https://t.me/{temp.U_NAME}?start={start_pre}_{file_id}")
 
     if not FILE_CHANNEL:
         return await query.answer("File delivery channel is not configured. Files are never sent in bot PM.", show_alert=True)
 
-    is_protected = ident in ("filep", "checksubp") or bool(get_bot_setting('PROTECT_CONTENT', False))
     safe_title = html.escape(str(title))
     chat_title = str(query.message.chat.title or temp.B_NAME or "Bot")
 
@@ -145,17 +162,16 @@ async def deliver_file(client, query, file_id, ident):
             source_name=chat_title,
             protect_content=is_protected,
         )
-        info_markup = InlineKeyboardMarkup([
-            [InlineKeyboardButton('📥 Download Link', url=file_send.link)],
-            [InlineKeyboardButton("⚠️ Help", url=FILE_FORWARD)],
-        ])
+        info_markup = build_delivery_notice_markup(file_send.link)
         try:
             info_msg = await query.message.reply_text(
                 script.FILE_MSG.format(query.from_user.mention, safe_title, size),
                 parse_mode=enums.ParseMode.HTML,
                 reply_markup=info_markup,
             )
-            await query.answer('File ready!')
+            await query.answer('Ready in channel!')
+            if is_claim:
+                asyncio.create_task(safe_delete(query.message))
             if get_bot_setting('AUTO_DELETE', False):
                 asyncio.create_task(safe_delete(info_msg, _gm_delay()))
         except SlowmodeWait as e:
@@ -166,7 +182,9 @@ async def deliver_file(client, query, file_id, ident):
                     parse_mode=enums.ParseMode.HTML,
                     reply_markup=info_markup,
                 )
-                await query.answer('File ready!')
+                await query.answer('Ready in channel!')
+                if is_claim:
+                    asyncio.create_task(safe_delete(query.message))
                 if get_bot_setting('AUTO_DELETE', False):
                     asyncio.create_task(safe_delete(info_msg, _gm_delay()))
             else:
@@ -178,7 +196,7 @@ async def deliver_file(client, query, file_id, ident):
             return await query.answer("File unavailable & removed from index.", show_alert=True)
         await query.answer("Unable to deliver file right now. Please try again.", show_alert=True)
     except (UserIsBlocked, PeerIdInvalid):
-        await query.answer('Start/unblock the bot in PM first!', show_alert=True)
+        await query.answer('Start or unblock the bot in PM first!', show_alert=True)
     except Exception:
         await query.answer("Unable to deliver file right now. Please try again.", show_alert=True)
 
@@ -262,7 +280,7 @@ async def auto_filter(client, msg, spoll=False, search=None, is_user_admin: bool
     BUTTONS[key] = {"q": query_text, "quality": None, "lang": None, "req": req}
 
     markup = build_gm_markup(files, key, req, 0, offset, total_results)
-    cap = format_gm_caption(query_text, total_results)
+    cap = format_search_caption(query_text, total_results)
 
     if not spoll:
         status_msg = await message.reply_text(cap, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
@@ -280,7 +298,7 @@ async def next_page(bot, query):
         return await query.answer("Invalid navigation button.", show_alert=True)
     _, req, key, offset_str = parts
     if int(req) not in (query.from_user.id, 0):
-        return await query.answer("This is not your request menu!", show_alert=True)
+        return await query.answer("This is not your search menu!", show_alert=True)
     state = BUTTONS.get(key)
     if not state:
         return await query.answer("Session expired. Search again.", show_alert=True)
@@ -288,7 +306,7 @@ async def next_page(bot, query):
     files, n_offset, total = await get_search_results(state["q"], offset=offset, quality=state["quality"], lang=state["lang"])
     if not files:
         return await query.answer("No more files found.")
-    markup = build_gm_markup(files, key, int(req), offset, n_offset, total, quality=state["quality"], lang=state["lang"])
+    markup = build_gm_markup(files, key, int(req), offset, n_offset, total, quality=state["quality"], lang=state["lang"], menu=state.get("menu"))
     try:
         await query.edit_message_reply_markup(reply_markup=markup)
     except MessageNotModified:
@@ -325,7 +343,7 @@ async def advantage_spoll_choker(bot, query):
 
 
 @Client.on_callback_query(
-    filters.regex(r"^(file|filep|checksub|checksubp)#|^(close_data|pages|start|help|about|user_verify_status|user_recent|user_top|admin_stats|admin_settings|admin_cmds|admin_info)$"),
+    filters.regex(r"^(file|filep|checksub|checksubp)#|^(close_data|pages|start|help|about|checksub_home|user_verify_status|user_recent|user_top|admin_stats|admin_settings|admin_cmds|admin_info)$"),
     group=1,
 )
 async def cb_handler(client: Client, query: CallbackQuery):
@@ -335,6 +353,23 @@ async def cb_handler(client: Client, query: CallbackQuery):
         return await query.answer()
     if is_maintenance_active(query.from_user.id if query.from_user else None):
         return await query.answer("🛠️ Bot is under maintenance.", show_alert=True)
+
+    if query.data == "checksub_home":
+        if AUTH_CHANNEL and not await is_subscribed(client, query, force_refresh=True):
+            return await query.answer("Please join our updates channel first!", show_alert=True)
+        await safe_edit_or_replace(
+            query.message,
+            text=(
+                "<b>✅ Channel Membership Verified</b>\n\n"
+                "<blockquote>You have full access to inline search and channel downloads.</blockquote>"
+            ),
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔍 Try Inline Search", switch_inline_query_current_chat=" ")],
+                [InlineKeyboardButton("‹ Home", callback_data="start"), InlineKeyboardButton("✕ Close", callback_data="close_data")],
+            ]),
+            parse_mode=enums.ParseMode.HTML,
+        )
+        return await query.answer("Access unlocked!")
 
     if query.data.startswith(("file", "checksub")):
         if "#" not in query.data:
@@ -346,17 +381,18 @@ async def cb_handler(client: Client, query: CallbackQuery):
             target_user = query.from_user.id
         if get_bot_setting('P_TTI_SHOW_OFF', False) or AUTH_CHANNEL:
             if query.from_user.id != target_user:
-                return await query.answer("This is not your request menu!", show_alert=True)
+                return await query.answer("This is not your search menu!", show_alert=True)
         return await deliver_file(client, query, file_id, ident)
 
+    nav_row = [InlineKeyboardButton("‹ Home", callback_data="start"), InlineKeyboardButton("✕ Close", callback_data="close_data")]
     if query.data == "start":
         text, markup = build_home_screen(query.from_user)
     elif query.data == "help":
         text = script.HELP_TXT.format(query.from_user.mention, temp.U_NAME)
-        markup = InlineKeyboardMarkup([[InlineKeyboardButton('🏠 Home', callback_data='start'), InlineKeyboardButton('✖ Close', callback_data='close_data')]])
+        markup = InlineKeyboardMarkup([nav_row])
     elif query.data == "about":
         text = script.ABOUT_TXT.format(temp.B_NAME, BOT_VERSION)
-        markup = InlineKeyboardMarkup([[InlineKeyboardButton('🏠 Home', callback_data='start'), InlineKeyboardButton('✖ Close', callback_data='close_data')]])
+        markup = InlineKeyboardMarkup([nav_row])
     elif query.data == "user_recent":
         text, markup = await build_recent_payload(10)
     elif query.data == "user_top":
@@ -365,26 +401,32 @@ async def cb_handler(client: Client, query: CallbackQuery):
         verify_status = await get_verify_status(query.from_user.id)
         exp = f"{verify_status.get('date', 'N/A')} {verify_status.get('time', 'N/A')}"
         if not get_bot_setting('IS_VERIFY', IS_VERIFY):
-            text = "<b>🔐 Verification:</b> Currently <code>OFF</code> (free access)."
+            text = "<b>🔐 Access Pass</b>\n\n<blockquote>Verification is currently <code>OFF</code> — all downloads are open.</blockquote>"
         elif await check_verification(client, query.from_user):
-            text = f"<b>✅ Status: Verified</b>\n• <b>Expires:</b> <code>{exp}</code>"
+            text = f"<b>✅ Access Pass · Active</b>\n\n<blockquote>• <b>Expires:</b> <code>{exp}</code></blockquote>"
         else:
-            text = f"<b>❌ Status: Not Verified</b>\n• <b>Expired on:</b> <code>{exp}</code>"
-        markup = InlineKeyboardMarkup([[InlineKeyboardButton('🏠 Home', callback_data='start'), InlineKeyboardButton('✖ Close', callback_data='close_data')]])
+            text = f"<b>❌ Access Pass · Expired</b>\n\n<blockquote>• <b>Last Expired:</b> <code>{exp}</code></blockquote>"
+        markup = InlineKeyboardMarkup([nav_row])
     elif query.data in ("admin_stats", "admin_settings", "admin_cmds", "admin_info"):
         if query.from_user.id not in ADMINS:
             return await query.answer("Admins only!", show_alert=True)
-        back_btns = [[InlineKeyboardButton('🏠 Admin Hub', callback_data='start'), InlineKeyboardButton('✖ Close', callback_data='close_data')]]
+        admin_nav = [InlineKeyboardButton("‹ Admin Hub", callback_data="start"), InlineKeyboardButton("✕ Close", callback_data="close_data")]
         if query.data == "admin_settings":
-            text, markup = build_admin_settings_text(), build_admin_settings_markup()
+            text, markup = build_admin_settings_text("search"), build_admin_settings_markup("search")
         elif query.data == "admin_cmds":
-            text, markup = script.ADMIN_CMDS_TXT.format(version=BOT_VERSION), InlineKeyboardMarkup(back_btns)
+            text, markup = script.ADMIN_CMDS_TXT.format(version=BOT_VERSION), InlineKeyboardMarkup([admin_nav])
         elif query.data == "admin_info":
-            text, markup = await build_admin_info_text(), InlineKeyboardMarkup([[InlineKeyboardButton('🔄 Refresh', callback_data='admin_info'), InlineKeyboardButton('🏠 Admin Hub', callback_data='start')]])
+            text, markup = await build_admin_info_text(), InlineKeyboardMarkup([
+                [InlineKeyboardButton("↺ Refresh", callback_data="admin_info"), InlineKeyboardButton("‹ Admin Hub", callback_data="start")],
+                [InlineKeyboardButton("✕ Close", callback_data="close_data")],
+            ])
         else:
-            await query.answer("Fetching stats...")
+            await query.answer("Loading live statistics...")
             text = await build_live_stats_text(force_refresh=True)
-            markup = InlineKeyboardMarkup([[InlineKeyboardButton('🔄 Refresh', callback_data='admin_stats'), InlineKeyboardButton('🏠 Admin Hub', callback_data='start')], [InlineKeyboardButton('✖ Close', callback_data='close_data')]])
+            markup = InlineKeyboardMarkup([
+                [InlineKeyboardButton("↺ Refresh", callback_data="admin_stats"), InlineKeyboardButton("‹ Admin Hub", callback_data="start")],
+                [InlineKeyboardButton("✕ Close", callback_data="close_data")],
+            ])
     else:
         return
 
@@ -403,7 +445,7 @@ async def advantage_spell_chok(msg, is_user_admin: bool = False):
     movielist = await get_spell_suggestions(msg.text)
     if not movielist:
         try:
-            err = await msg.reply("No matching titles found. Try <code>/request Movie Name</code>!", parse_mode=enums.ParseMode.HTML)
+            err = await msg.reply("No matching titles found. Try <code>/request Movie Name</code>.", parse_mode=enums.ParseMode.HTML)
             if get_bot_setting('AUTO_DELETE', False):
                 asyncio.create_task(safe_delete(err, 10))
         except SlowmodeWait:
@@ -413,10 +455,10 @@ async def advantage_spell_chok(msg, is_user_admin: bool = False):
     SPELL_CHECK[msg.id] = movielist
     user = msg.from_user.id if msg.from_user else 0
     btn = [[InlineKeyboardButton(text=f"🔎 {movie}", callback_data=f"spolling#{user}#{idx}")] for idx, movie in enumerate(movielist)]
-    btn.append([InlineKeyboardButton(text="✖ Close", callback_data=f'spolling#{user}#close_spellcheck')])
+    btn.append([InlineKeyboardButton(text="✕ Close", callback_data=f"spolling#{user}#close_spellcheck")])
     try:
         spell_msg = await msg.reply(
-            "<b>🤔 No exact match — did you mean:</b>",
+            "<b>🔍 Did you mean?</b>\n\n<blockquote>No exact match found. Select a close title below:</blockquote>",
             parse_mode=enums.ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup(btn),
         )

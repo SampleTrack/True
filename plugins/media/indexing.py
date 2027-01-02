@@ -26,11 +26,11 @@ _TG_POST_LINK_RE = re.compile(
 )
 
 _RESULT_LABELS = {
-    "saved": "✅ Saved to database!",
+    "saved": "✓ Saved to database.",
     "duplicate": "ℹ️ Already in database (duplicate).",
-    "rejected_non_video": "❌ Rejected: Non-media files (zip, pdf, images, text, etc.) are not allowed.",
-    "unsupported": "❌ Unsupported message (no media found).",
-    "error": "❌ Failed to save media.",
+    "rejected_non_video": "✕ Rejected: Non-media files (zip, pdf, images, text, etc.) are not allowed.",
+    "unsupported": "✕ Unsupported message (no media found).",
+    "error": "✕ Failed to save media.",
 }
 
 
@@ -111,29 +111,28 @@ async def _run_batch_index(bot, status_msg, chat_id, start_id: int, last_msg_id:
                 if counts["total"] % 50 == 0:
                     try:
                         await status_msg.edit_text(
-                            f"📥 <b>Indexing in Progress...</b>\n"
-                            f"• Scanned: <code>{counts['total']:,}</code> / <code>{last_msg_id - start_id + 1:,}</code>\n"
-                            f"• Saved: <code>{counts['saved']:,}</code> | Dup: <code>{counts['duplicate']:,}</code>\n"
-                            f"• Rejected (Non-Media): <code>{counts['rejected_non_video']:,}</code>",
+                            "<b>⏳ Indexing in Progress...</b>\n\n"
+                            f"<blockquote>• <b>Scanned:</b> <code>{counts['total']:,}</code> / <code>{last_msg_id - start_id + 1:,}</code>\n"
+                            f"• <b>Saved:</b> <code>{counts['saved']:,}</code> · <b>Dup:</b> <code>{counts['duplicate']:,}</code>\n"
+                            f"• <b>Rejected:</b> <code>{counts['rejected_non_video']:,}</code></blockquote>",
                             parse_mode=enums.ParseMode.HTML,
-                            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Cancel", callback_data="index_cancel")]]),
+                            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Cancel Indexing", callback_data="index_cancel")]]),
                         )
                     except Exception:
                         pass
                 await asyncio.sleep(0.05)
 
-            header = "🛑 <b>Indexing Cancelled</b>" if _INDEX_CANCEL else "✅ <b>Indexing Completed</b>"
+            header = "🛑 <b>Indexing · Cancelled</b>" if _INDEX_CANCEL else "✓ <b>Indexing · Complete</b>"
             await status_msg.edit_text(
                 f"{header}\n\n"
-                f"• Total Scanned: <code>{counts['total']:,}</code>\n"
-                f"• Saved: <code>{counts['saved']:,}</code>\n"
-                f"• Duplicates Skipped: <code>{counts['duplicate']:,}</code>\n"
-                f"• Rejected (Non-Media / Corrupt): <code>{counts['rejected_non_video']:,}</code>\n"
-                f"• Empty / Non-Media: <code>{counts['unsupported']:,}</code> | Errors: <code>{counts['error']:,}</code>",
+                f"<blockquote>• <b>Scanned:</b> <code>{counts['total']:,}</code>\n"
+                f"• <b>Saved:</b> <code>{counts['saved']:,}</code> · <b>Duplicates:</b> <code>{counts['duplicate']:,}</code>\n"
+                f"• <b>Rejected (Non-Media/Corrupt):</b> <code>{counts['rejected_non_video']:,}</code>\n"
+                f"• <b>Empty:</b> <code>{counts['unsupported']:,}</code> · <b>Errors:</b> <code>{counts['error']:,}</code></blockquote>",
                 parse_mode=enums.ParseMode.HTML,
             )
         except Exception as e:
-            await status_msg.edit_text(f"❌ Indexing failed: <code>{html.escape(str(e))}</code>", parse_mode=enums.ParseMode.HTML)
+            await status_msg.edit_text(f"✕ Indexing failed: <code>{html.escape(str(e))}</code>", parse_mode=enums.ParseMode.HTML)
         finally:
             _INDEX_CANCEL = False
 
@@ -169,13 +168,13 @@ async def pm_media_submission(bot, message):
     }
 
     if uid in ADMINS:
-        btn = InlineKeyboardMarkup([
-            [InlineKeyboardButton("📥 Index This File", callback_data=f"sub#idx#{sub_id}")],
-            [InlineKeyboardButton("❌ Cancel", callback_data=f"sub#cancel#{sub_id}")],
-        ])
+        btn = InlineKeyboardMarkup([[
+            InlineKeyboardButton("📥 Index File", callback_data=f"sub#idx#{sub_id}"),
+            InlineKeyboardButton("✕ Cancel", callback_data=f"sub#cancel#{sub_id}"),
+        ]])
         await message.reply_text(
-            "<b>📥 Index Shared File?</b>\n"
-            "<i>Will verify valid media (document/video/audio), audio track, and duplicates before saving.</i>",
+            "<b>📥 Index Shared File?</b>\n\n"
+            "<blockquote>Checks valid media format (doc/video/audio), filename quality, and duplicates before saving.</blockquote>",
             parse_mode=enums.ParseMode.HTML,
             reply_markup=btn,
             quote=True,
@@ -184,28 +183,26 @@ async def pm_media_submission(bot, message):
 
     target_log = LOG_CHANNEL or (ADMINS[0] if ADMINS else None)
     if not target_log:
-        return await message.reply_text("❌ Submission system is not configured yet.")
+        return await message.reply_text("✕ Submission system is not configured yet.")
 
     await message.reply_text(
-        "📩 <b>Your file has been sent to admins for review.</b>\n"
-        "You will be notified here once it is approved or rejected.",
+        "<b>📩 File Submitted · ● Pending</b>\n\n"
+        "<blockquote>Your file was sent to admins for review. You will be notified here once approved or rejected.</blockquote>",
         parse_mode=enums.ParseMode.HTML,
         quote=True,
     )
     try:
         copied = await message.copy(target_log)
-        btn = InlineKeyboardMarkup([
-            [
-                InlineKeyboardButton("✅ Approve & Index", callback_data=f"sub#approve#{sub_id}"),
-                InlineKeyboardButton("❌ Reject", callback_data=f"sub#reject#{sub_id}"),
-            ]
-        ])
+        btn = InlineKeyboardMarkup([[
+            InlineKeyboardButton("✓ Approve & Index", callback_data=f"sub#approve#{sub_id}"),
+            InlineKeyboardButton("✕ Reject", callback_data=f"sub#reject#{sub_id}"),
+        ]])
         await bot.send_message(
             chat_id=target_log,
             text=(
-                "📥 <b>New User File Submission</b>\n\n"
-                f"• <b>From:</b> {message.from_user.mention} (<code>{uid}</code>)\n"
-                "• <b>Action:</b> Approve to validate &amp; index, or Reject."
+                "<b>📥 #FileSubmission · ● Pending</b>\n\n"
+                f"<blockquote>• <b>From:</b> {message.from_user.mention} (<code>{uid}</code>)\n"
+                "• <b>Action:</b> Approve to validate &amp; index, or Reject.</blockquote>"
             ),
             parse_mode=enums.ParseMode.HTML,
             reply_to_message_id=copied.id,
@@ -246,10 +243,12 @@ async def pm_link_submission(bot, message):
         btn = InlineKeyboardMarkup([
             [InlineKeyboardButton("📥 Index This Post", callback_data=f"sub#link1#{sub_id}")],
             [InlineKeyboardButton(f"📚 Index 1 → {target_msg_id:,}", callback_data=f"sub#linkall#{sub_id}")],
-            [InlineKeyboardButton("❌ Cancel", callback_data=f"sub#cancel#{sub_id}")],
+            [InlineKeyboardButton("✕ Cancel", callback_data=f"sub#cancel#{sub_id}")],
         ])
         await message.reply_text(
-            f"<b>🔗 Channel Link Detected</b>\n<code>{html.escape(matched_url)}</code>\n\nChoose an action:",
+            "<b>🔗 Channel Link Detected</b>\n\n"
+            f"<blockquote><code>{html.escape(matched_url)}</code></blockquote>\n\n"
+            "<i>Choose whether to index only this post or scan from ID 1:</i>",
             parse_mode=enums.ParseMode.HTML,
             reply_markup=btn,
             disable_web_page_preview=True,
@@ -259,27 +258,25 @@ async def pm_link_submission(bot, message):
 
     target_log = LOG_CHANNEL or (ADMINS[0] if ADMINS else None)
     if not target_log:
-        return await message.reply_text("❌ Submission system is not configured yet.")
+        return await message.reply_text("✕ Submission system is not configured yet.")
 
     await message.reply_text(
-        "📩 <b>Your channel link has been sent to admins for review.</b>\n"
-        "You will be notified here once it is approved or rejected.",
+        "<b>📩 Link Submitted · ● Pending</b>\n\n"
+        "<blockquote>Your channel link was sent to admins for review. You will be notified here once handled.</blockquote>",
         parse_mode=enums.ParseMode.HTML,
         quote=True,
     )
     try:
-        btn = InlineKeyboardMarkup([
-            [
-                InlineKeyboardButton("✅ Approve & Index Post", callback_data=f"sub#approve#{sub_id}"),
-                InlineKeyboardButton("❌ Reject", callback_data=f"sub#reject#{sub_id}"),
-            ]
-        ])
+        btn = InlineKeyboardMarkup([[
+            InlineKeyboardButton("✓ Approve & Index Post", callback_data=f"sub#approve#{sub_id}"),
+            InlineKeyboardButton("✕ Reject", callback_data=f"sub#reject#{sub_id}"),
+        ]])
         await bot.send_message(
             chat_id=target_log,
             text=(
-                "🔗 <b>New User Channel Link Submission</b>\n\n"
-                f"• <b>From:</b> {message.from_user.mention} (<code>{uid}</code>)\n"
-                f"• <b>Link:</b> <code>{html.escape(matched_url)}</code>"
+                "<b>🔗 #LinkSubmission · ● Pending</b>\n\n"
+                f"<blockquote>• <b>From:</b> {message.from_user.mention} (<code>{uid}</code>)\n"
+                f"• <b>Link:</b> <code>{html.escape(matched_url)}</code></blockquote>"
             ),
             parse_mode=enums.ParseMode.HTML,
             reply_markup=btn,
@@ -309,13 +306,15 @@ async def submission_callback(bot, query):
 
     if action == "reject":
         await query.message.edit_text(
-            f"❌ <b>Rejected</b> by {admin_name}\n• <b>User:</b> {sub['user_mention']}",
+            "<b>✕ #Submission · Rejected</b>\n\n"
+            f"<blockquote>• <b>Reviewed by:</b> {admin_name}\n"
+            f"• <b>User:</b> {sub['user_mention']}</blockquote>",
             parse_mode=enums.ParseMode.HTML,
         )
         try:
             await bot.send_message(
                 chat_id=sub["user_id"],
-                text="❌ <b>Your submitted file/link was rejected by an admin.</b>",
+                text="<b>✕ Submission Rejected</b>\n\n<blockquote>An admin reviewed and rejected your submitted file/link.</blockquote>",
                 parse_mode=enums.ParseMode.HTML,
             )
         except Exception:
@@ -335,7 +334,7 @@ async def submission_callback(bot, query):
             res = await _validate_and_save_media(bot, orig) if orig else "unsupported"
             await query.message.edit_text(_RESULT_LABELS.get(res, res), parse_mode=enums.ParseMode.HTML)
         except Exception as e:
-            await query.message.edit_text(f"❌ Could not access post: <code>{html.escape(str(e))}</code>", parse_mode=enums.ParseMode.HTML)
+            await query.message.edit_text(f"✕ Could not access post: <code>{html.escape(str(e))}</code>", parse_mode=enums.ParseMode.HTML)
         return
 
     if action == "linkall":
@@ -343,9 +342,9 @@ async def submission_callback(bot, query):
             return await query.answer("Another indexing job is already running!", show_alert=True)
         await query.answer("Starting batch index...")
         await query.message.edit_text(
-            f"📥 <b>Starting Indexing</b> (<code>1</code> → <code>{sub['target_msg_id']:,}</code>)...",
+            f"<b>📥 Starting Indexing</b> (<code>1</code> → <code>{sub['target_msg_id']:,}</code>)...",
             parse_mode=enums.ParseMode.HTML,
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Cancel", callback_data="index_cancel")]]),
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Cancel Indexing", callback_data="index_cancel")]]),
         )
         await _run_batch_index(bot, query.message, sub["target_chat"], 1, sub["target_msg_id"])
         return
@@ -364,18 +363,21 @@ async def submission_callback(bot, query):
 
         status_label = _RESULT_LABELS.get(res, res)
         await query.message.edit_text(
-            f"<b>Reviewed by {admin_name}</b>\n• <b>User:</b> {sub['user_mention']}\n• <b>Result:</b> {status_label}",
+            "<b>✓ #Submission · Reviewed</b>\n\n"
+            f"<blockquote>• <b>Reviewed by:</b> {admin_name}\n"
+            f"• <b>User:</b> {sub['user_mention']}\n"
+            f"• <b>Result:</b> {status_label}</blockquote>",
             parse_mode=enums.ParseMode.HTML,
         )
 
         if res == "saved":
-            user_msg = "✅ <b>Approved!</b> Your submitted file/link passed all checks and was added to the database."
+            user_msg = "<b>✓ Submission Approved</b>\n\n<blockquote>Your submitted file/link passed validation and was added to the index.</blockquote>"
         elif res == "duplicate":
-            user_msg = "ℹ️ <b>Approved!</b> Your submitted file/link is already in the database."
+            user_msg = "<b>ℹ️ Submission Reviewed</b>\n\n<blockquote>Your submitted file/link is already present in the index.</blockquote>"
         else:
             user_msg = (
-                "⚠️ <b>Submission Reviewed:</b> Admins approved your request, but it did not pass database criteria "
-                f"(<code>{html.escape(status_label)}</code>)."
+                "<b>⚠️ Submission Not Indexed</b>\n\n"
+                f"<blockquote>Admins approved your submission, but it failed media criteria:\n<code>{html.escape(status_label)}</code></blockquote>"
             )
         try:
             await bot.send_message(chat_id=sub["user_id"], text=user_msg, parse_mode=enums.ParseMode.HTML)
@@ -421,15 +423,15 @@ async def index_command(bot, message):
     if not chat_id or not last_msg_id or last_msg_id < start_id:
         return await message.reply_text(
             "<b>📥 Manual Channel Indexer</b>\n\n"
-            "• <b>Method 1:</b> Forward the last message from your channel, then reply to it with <code>/index [start_id]</code>\n"
-            "• <b>Method 2:</b> <code>/index &lt;channel_link&gt;</code> (e.g. <code>https://t.me/c/123456/5000</code>)\n"
-            "• <b>Method 3:</b> <code>/index &lt;chat_id&gt; &lt;last_msg_id&gt; [start_msg_id]</code>",
+            "<blockquote>• <b>Reply:</b> Forward last channel post and reply <code>/index [start_id]</code>\n"
+            "• <b>Link:</b> <code>/index https://t.me/c/123456/5000</code>\n"
+            "• <b>IDs:</b> <code>/index &lt;chat_id&gt; &lt;last_msg_id&gt; [start_msg_id]</code></blockquote>",
             parse_mode=enums.ParseMode.HTML,
         )
 
     status_msg = await message.reply_text(
-        f"📥 <b>Starting Indexing</b>\n• Chat: <code>{html.escape(str(chat_id))}</code>\n• Range: <code>{start_id:,}</code> → <code>{last_msg_id:,}</code>",
+        f"<b>📥 Starting Indexing</b>\n\n<blockquote>• <b>Chat:</b> <code>{html.escape(str(chat_id))}</code>\n• <b>Range:</b> <code>{start_id:,}</code> → <code>{last_msg_id:,}</code></blockquote>",
         parse_mode=enums.ParseMode.HTML,
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Cancel", callback_data="index_cancel")]]),
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Cancel Indexing", callback_data="index_cancel")]]),
     )
     await _run_batch_index(bot, status_msg, chat_id, start_id, last_msg_id)

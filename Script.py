@@ -1,167 +1,153 @@
 class script(object):
-    START_TXT = """<b>┏━━〔 ✨ 𝗪𝗘𝗟𝗖𝗢𝗠𝗘 〕━━┓</b>
-Hey {},
+    START_TXT = """<b>Welcome, {0}</b>
 
-I'm <a href="https://t.me/{}">{}</a> — your fast, smart movie &amp; media search assistant.
+<blockquote>Search movies, series &amp; audio across <a href="https://t.me/{1}">{2}</a> — instant results in PM, groups, or inline via <code>@{1}</code>.</blockquote>
 
-🔍 <b>Search:</b> Type any title in a group, PM, or inline.
-⚡ <b>Filter:</b> Tap Quality or Language chips to narrow results.
-🆕 <b>Explore:</b> Try <code>/recent</code>, <code>/top</code>, or <code>/request</code>.
-<b>┗━━━━━━━━━━━━━━━━━━┛</b>"""
+<i>Tap an option below or send any title to search:</i>"""
 
-    ADMIN_START_TXT = """<b>┏━━〔 ⚡ 𝗔𝗗𝗠𝗜𝗡 𝗛𝗨𝗕 〕━━┓</b>
-Welcome back, {mention}!
+    ADMIN_START_TXT = """<b>Admin Hub · <a href="https://t.me/{username}">{bot_name}</a></b>
 
-🤖 <b>Bot:</b> <a href="https://t.me/{username}">{bot_name}</a>
-🏷 <b>Build:</b> <code>v{version}</code>
-📦 <b>Repo:</b> <code>{repo}</code> (<code>{branch}</code>)
-🔖 <b>Commit:</b> <code>{commit}</code>
-<b>┗━━━━━━━━━━━━━━━━━━┛</b>
+<blockquote>🏷 <b>Build:</b> <code>v{version}</code> · <code>{commit}</code>
+📦 <b>Repo:</b> <code>{repo}</code> (<code>{branch}</code>)</blockquote>
 
-<i>Manage stats, settings, indexing, cleanup, and health below:</i>"""
+<i>Manage live stats, settings, indexing, and safe moderation below:</i>"""
 
-    HELP_TXT = """<b>┏━━〔 📖 𝗨𝗦𝗘𝗥 𝗚𝗨𝗜𝗗𝗘 〕━━┓</b>
-Hey {}, here is everything you can do:
+    HELP_TXT = """<b>User Guide · @{1}</b>
+Hey {0}, here is how to find media fast:
 
-<b>🔍 Searching</b>
-• <b>Group / PM Search:</b> Send any movie or series name (typos &amp; noise words are auto-cleaned!).
-• <b>Filter Bar:</b> Use <code>Quality</code> / <code>Language</code> buttons under results.
-• <b>Inline Mode:</b> Type <code>@{} movie_name</code> in any chat (add <code>| video</code> or <code>| document</code>).
+<blockquote>🔍 <b>Search Anywhere</b>
+• <b>Group / PM:</b> Send any movie or series name (typos are auto-cleaned)
+• <b>Filters:</b> Tap <code>Quality</code> or <code>Language</code> below results
+• <b>Inline:</b> Type <code>@{1} title</code> in any chat (optional: <code>| video</code> / <code>| document</code>)</blockquote>
 
-<b>⚡ Quick Commands</b>
+<blockquote expandable>⚡ <b>Commands</b>
 • <code>/recent</code> — Latest 10 indexed files
 • <code>/top</code> — Most searched titles
-• <code>/request &lt;name&gt;</code> — Request a missing movie
+• <code>/request &lt;name&gt;</code> — Request missing media
+• <code>/verification</code> — Check 12-hour access pass
 • <code>/id</code> — View user, chat &amp; message IDs
-• <code>/verification</code> — Check 12-hour access status
-• <code>/ping</code> — Latency &amp; uptime check
-<b>┗━━━━━━━━━━━━━━━━━━┛</b>"""
+• <code>/ping</code> — Latency &amp; uptime check</blockquote>"""
 
-    ABOUT_TXT = """<b>┏━━〔 ℹ️ 𝗔𝗕𝗢𝗨𝗧 〕━━┓</b>
-• <b>Name:</b> {}
-• <b>Version:</b> <code>v{}</code>
-• <b>Engine:</b> High-speed ranked search &amp; RAM caching
-• <b>Modes:</b> Group · PM · Inline
-<b>┗━━━━━━━━━━━━━━━━━━┛</b>"""
+    ABOUT_TXT = """<b>About {0}</b>
 
-    ADMIN_CMDS_TXT = """<b>┏━━〔 🛠 𝗔𝗗𝗠𝗜𝗡 𝗖𝗢𝗠𝗠𝗔𝗡𝗗𝗦 · v{version} 〕━━┓</b>
+<blockquote>🏷 <b>Version:</b> <code>v{1}</code>
+⚡ <b>Engine:</b> Ranked search &amp; RAM cache
+📦 <b>Delivery:</b> Channel-routed media index
+🌐 <b>Modes:</b> Group · Private · Inline</blockquote>"""
 
-<b>⚙️ System &amp; Monitoring</b>
-• <code>/settings</code> — Live CAPS toggles, intervals &amp; maintenance
+    ADMIN_CMDS_TXT = """<b>🛠 Admin Commands · <code>v{version}</code></b>
+
+<blockquote><b>⚙️ System &amp; Monitoring</b>
+• <code>/settings</code> — Tabbed toggles, intervals &amp; maintenance
 • <code>/stats</code> — Accurate files, users, chats &amp; Atlas disk
 • <code>/admininfo</code> — RAM, cache hit-rate, uptime &amp; deploy info
-• <code>/logs</code> — Download error log file
+• <code>/logs</code> — Download error log file</blockquote>
 
-<b>📥 Indexing &amp; Cleanup</b>
-• <code>/index</code> — Index channel posts (with strict checks)
-• <code>/delete</code> — Delete replied file from DB
+<blockquote><b>📥 Indexing &amp; Cleanup</b>
+• <code>/index</code> — Index channel posts (with media checks)
+• <code>/delete</code> — Delete replied file from DB</blockquote>
 
-<b>👥 Group &amp; Channel Suite (all in one)</b>
-• <code>/purge [chat_id]</code> — Unified Safe Purge (PM, Groups, Channels; Day 1 → Now, skips admin msgs)
+<blockquote><b>👥 Group &amp; Channel Suite</b>
+• <code>/purge [chat_id]</code> — Unified safe purge (PM, Groups, Channels; skips admin &amp; pinned)
 • <code>/ban</code> · <code>/tban</code> · <code>/unban</code> — Group ban (PM: bot DB ban)
 • <code>/mute</code> · <code>/tmute</code> · <code>/unmute</code> — Restrict or restore member
 • <code>/pin</code> · <code>/unpin</code> — Pin or unpin replied message
 • <code>/inkick</code> · <code>/dkick</code> · <code>/instatus</code> — Member cleanup &amp; stats
 • <code>/ginfo</code> · <code>/invite</code> · <code>/leave</code> · <code>/chats</code>
-• <code>/disable</code> · <code>/enable</code> — Disable or re-enable group
+• <code>/disable</code> · <code>/enable</code> — Disable or re-enable group</blockquote>
 
-<b>📢 Broadcast &amp; Promos</b>
-• <code>/broadcast</code> · <code>/pinbroadcast</code> — Concurrent user broadcast
+<blockquote><b>📢 Broadcast &amp; Promos</b>
+• <code>/broadcast</code> · <code>/pinbroadcast</code> — User broadcast
 • <code>/grp_broadcast</code> · <code>/pin_grp_broadcast</code> — Group broadcast
 • <code>/addpromo</code> · <code>/listpromo</code> · <code>/delpromo</code> — Custom promos
-• <code>/users</code> · <code>/channel</code> — Export users / indexed channels
-<b>┗━━━━━━━━━━━━━━━━━━┛</b>"""
+• <code>/users</code> · <code>/channel</code> — Export users / indexed channels</blockquote>"""
 
     FORCE_SUB_TEXT = (
-        "<b>🔒 Membership Required</b>\n\n"
-        "Join our updates channel below to unlock file access.\n"
-        "After joining, tap <b>✅ Claim Access</b> to continue."
+        "<b>🔒 Channel Membership Required</b>\n\n"
+        "<blockquote>Join our updates channel below to unlock file access and inline search.</blockquote>\n\n"
+        "<i>After joining, tap <b>✅ Claim Access</b> to continue automatically.</i>"
     )
 
-    STATUS_TXT = """<b>┏━━〔 📊 𝗟𝗜𝗩𝗘 𝗦𝗧𝗔𝗧𝗜𝗦𝗧𝗜𝗖𝗦 〕━━┓</b>
+    STATUS_TXT = """<b>📊 Live Statistics</b>
 
-<b>📦 Media Index</b>
-• <b>Total Files:</b> <code>{files:,}</code> (<code>{files_size}</code>)
+<blockquote><b>📦 Media Index</b>
+• <b>Total Files:</b> <code>{files:,}</code> (<code>{files_size}</code>)</blockquote>
 
-<b>👥 Audience</b>
-• <b>Users:</b> <code>{users:,}</code> (Banned: <code>{banned:,}</code>)
-• <b>Today New:</b> <code>{today_users:,}</code> · <b>Active Today:</b> <code>{active_users:,}</code>
-• <b>Groups:</b> <code>{chats:,}</code> (Disabled: <code>{disabled:,}</code> · Today: <code>{today_chats:,}</code>)
+<blockquote><b>👥 Audience</b>
+• <b>Users:</b> <code>{users:,}</code> · <b>Banned:</b> <code>{banned:,}</code>
+• <b>New Today:</b> <code>{today_users:,}</code> · <b>Active Today:</b> <code>{active_users:,}</code>
+• <b>Groups:</b> <code>{chats:,}</code> · <b>Disabled:</b> <code>{disabled:,}</code> · <b>Today:</b> <code>{today_chats:,}</code></blockquote>
 
-<b>💾 MongoDB Atlas (512 MB M0)</b>
+<blockquote><b>💾 MongoDB Atlas (512 MB M0)</b>
 • <b>Data:</b> <code>{data_size}</code> · <b>Index:</b> <code>{index_size}</code>
-• <b>Disk Used:</b> <code>{disk_used}</code> · <b>Free:</b> <code>{free_size}</code>
-<b>┗━━━━━━━━━━━━━━━━━━┛</b>"""
+• <b>Used:</b> <code>{disk_used}</code> · <b>Free:</b> <code>{free_size}</code></blockquote>"""
 
-    VERIFY_MSG = """<b>🔐 Quick Verification</b>
+    VERIFY_MSG = """<b>🔐 Access Verification</b>
 
-Hey {a}, your 12-hour access pass has expired.
-Tap <b>Verify</b> below to unlock unlimited downloads.
-
-⏳ <b>Validity:</b> <code>12 hours</code>"""
+<blockquote>Hey {a}, your 12-hour access pass has expired.
+Complete a quick verify step to unlock unlimited downloads for <b>12 hours</b>.</blockquote>"""
 
     VERIFY_SUC = """<b>✅ Verification Complete</b>
 
-Welcome back, {a}!
-Unlimited access is now unlocked for the next <b>12 hours</b>. 🎉"""
+<blockquote>Welcome back, {a}! Unlimited access is unlocked for the next <b>12 hours</b>.</blockquote>"""
 
-    FILE_MSG = """<b>┏━━〔 🎬 𝗙𝗜𝗟𝗘 𝗥𝗘𝗔𝗗𝗬 〕━━┓</b>
-Hey {}!
+    FILE_MSG = """<b>🎬 Ready in File Channel</b>
 
-📂 <b>Name:</b> <code>{}</code>
-💾 <b>Size:</b> <code>{}</code>
-<b>┗━━━━━━━━━━━━━━━━━━┛</b>
-<i>Tap below to download before auto-delete.</i>"""
+<blockquote>Hey {} — your requested file is ready:
+📂 <b>File:</b> <code>{}</code>
+💾 <b>Size:</b> <code>{}</code></blockquote>
 
-    CHANNEL_CAP = """<b>📂 {title}</b>
-<b>💾 Size:</b> <code>{size}</code> · <b>Requested by:</b> {mention}
+<i>Tap <b>Open File in Channel</b> below before auto-delete runs.</i>"""
 
-⏳ <b>Auto-deletes in {delay} min</b>
+    CHANNEL_CAP = """<b>🎬 {title}</b>
 
-<i>© {source}</i>"""
+<blockquote>💾 <b>Size:</b> <code>{size}</code>
+👤 <b>Requested by:</b> {mention}
+⏳ <b>Auto-Delete:</b> In <code>{delay} min</code></blockquote>
 
-    LOG_TEXT_G = """<b>#NewGroup</b> 🆕
+<i>Stream or download directly in this channel before auto-delete.</i>"""
 
-• <b>Group:</b> {a}
-• <b>ID:</b> <code>{b}</code> · <b>UN:</b> {c}
+    LOG_TEXT_G = """<b>🆕 #NewGroup</b>
+
+<blockquote>• <b>Group:</b> {a}
+• <b>ID:</b> <code>{b}</code> · <b>Username:</b> {c}
 • <b>Members:</b> <code>{d:,}</code> · <b>Total Groups:</b> <code>{e:,}</code> (Today: <code>{f:,}</code>)
-• <b>Date:</b> <code>{g}</code> · <b>Time:</b> <code>{h}</code>
-• <b>Added By:</b> {i} · <b>Bot:</b> @{j}"""
+• <b>Added By:</b> {i} · <b>Bot:</b> @{j}
+• <b>Time:</b> <code>{g} {h}</code></blockquote>"""
 
-    LOG_TEXT_P = """<b>#NewUser</b> ✨
+    LOG_TEXT_P = """<b>✨ #NewUser</b>
 
-• <b>ID:</b> <code>{a}</code> · <b>Name:</b> {b} · <b>UN:</b> {c}
+<blockquote>• <b>User:</b> {b} (<code>{a}</code>) · <b>Username:</b> {c}
 • <b>Total Users:</b> <code>{d:,}</code> (Today: <code>{e:,}</code>)
-• <b>Date:</b> <code>{f}</code> · <b>Time:</b> <code>{g}</code> · <b>Bot:</b> @{h}"""
+• <b>Bot:</b> @{h} · <b>Time:</b> <code>{f} {g}</code></blockquote>"""
 
-    REPORT_TXT = """<b>#Daily_Report</b> 📅
+    REPORT_TXT = """<b>📅 #Daily_Report</b>
 
-• <b>Date:</b> <code>{a}</code> · <b>Time:</b> <code>{c}</code>
+<blockquote>• <b>Date:</b> <code>{a}</code> · <b>Time:</b> <code>{c}</code>
 • <b>Total Users:</b> <code>{d:,}</code> · <b>Total Chats:</b> <code>{e:,}</code>
 • <b>New Today ({b}):</b> <code>{f:,}</code> users · <code>{g:,}</code> chats
-• <b>Active Today:</b> <code>{h:,}</code> (<code>{i:.2f}%</code>)
+• <b>Active Today:</b> <code>{h:,}</code> (<code>{i:.2f}%</code>)</blockquote>
 
 #{j}"""
 
-    RESTART_TXT = """<b>#Restarted</b> 🔄
+    RESTART_TXT = """<b>🔄 #Restarted</b>
 
-• <b>Bot:</b> {bot_name} (@{username})
-• <b>Build:</b> <code>v{version}</code>
+<blockquote>• <b>Bot:</b> {bot_name} (@{username})
+• <b>Build:</b> <code>v{version}</code> · <code>{commit}</code>
 • <b>Repo:</b> <code>{repo}</code> (<code>{branch}</code>)
-• <b>Commit:</b> <code>{commit}</code>
-• <b>Time:</b> <code>{date} {time}</code> (<code>IST</code>)
+• <b>Time:</b> <code>{date} {time}</code> (<code>IST</code>)</blockquote>
 
-<b>📊 Counts:</b> <code>{files:,}</code> files · <code>{users:,}</code> users · <code>{chats:,}</code> chats
-<b>⚙️ Config:</b> Verify <code>{verify}</code> · PM <code>{pm_filter}</code> · Caption <code>{caption_filter}</code> · Protect <code>{protect}</code> · Channels <code>{channels}</code>
+<blockquote>• <b>Index &amp; Users:</b> <code>{files:,}</code> files · <code>{users:,}</code> users · <code>{chats:,}</code> chats
+• <b>Runtime:</b> Verify <code>{verify}</code> · PM <code>{pm_filter}</code> · Caption <code>{caption_filter}</code> · Protect <code>{protect}</code> · Channels <code>{channels}</code></blockquote>
 
 #{username}"""
 
     CREATOR_REQUIRED = "⚠️ <b>Only group admins or the creator can use this command.</b>"
     ADMIN_REQUIRED = "❌ <b>I need admin permissions (Ban Users) to perform this action.</b>"
-    START_KICK = "🔁 <b>Scanning members and kicking matching accounts...</b>"
+    START_KICK = "🔁 <b>Scanning members and removing matching accounts...</b>"
     INPUT_REQUIRED = (
-        "ℹ️ <b>Specify which inactive status(es) to kick:</b>\n"
+        "ℹ️ <b>Specify inactive status(es) to remove:</b>\n"
         "<code>recently</code>, <code>within_week</code>, <code>within_month</code>, <code>long_time_ago</code>"
     )
-    KICKED = "✅ <b>Kicked <code>{:,}</code> inactive member(s).</b>"
-    DKICK = "✅ <b>Kicked <code>{:,}</code> deleted account(s).</b>"
+    KICKED = "✅ <b>Removed <code>{:,}</code> inactive member(s).</b>"
+    DKICK = "✅ <b>Removed <code>{:,}</code> deleted account(s).</b>"

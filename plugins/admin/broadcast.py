@@ -51,11 +51,11 @@ async def users_broadcast(bot, message):
 
     pin = message.command[0] == 'pinbroadcast'
     b_msg = message.reply_to_message
-    b_sts = await message.reply_text(text='Broadcasting your message to users...')
+    b_sts = await message.reply_text(text='📢 Starting user broadcast...')
     start_time = time.time()
     stats = {"done": 0, "success": 0, "blocked": 0, "deleted": 0, "failed": 0}
     sem = asyncio.Semaphore(BROADCAST_CONCURRENCY)
-    btn = [[InlineKeyboardButton('CANCEL', callback_data='broadcast_cancel#users')]]
+    btn = [[InlineKeyboardButton('🛑 Cancel Broadcast', callback_data='broadcast_cancel#users')]]
 
     async def _send_one(uid: int):
         if temp.USERS_CANCEL:
@@ -93,11 +93,10 @@ async def users_broadcast(bot, message):
                     batch.clear()
                     await _safe_edit(
                         b_sts,
-                        f"Users broadcast in progress...\n\n"
-                        f"Total Users: <code>{total_users:,}</code>\n"
-                        f"Completed: <code>{stats['done']:,} / {total_users:,}</code>\n"
-                        f"Success: <code>{stats['success']:,}</code> | Blocked: <code>{stats['blocked']:,}</code>\n"
-                        f"Deleted (Pruned): <code>{stats['deleted']:,}</code> | Failed: <code>{stats['failed']:,}</code>",
+                        "<b>⏳ User Broadcast in Progress</b>\n\n"
+                        f"<blockquote>• <b>Progress:</b> <code>{stats['done']:,}</code> / <code>{total_users:,}</code>\n"
+                        f"• <b>Delivered:</b> <code>{stats['success']:,}</code> · <b>Blocked:</b> <code>{stats['blocked']:,}</code>\n"
+                        f"• <b>Pruned:</b> <code>{stats['deleted']:,}</code> · <b>Failed:</b> <code>{stats['failed']:,}</code></blockquote>",
                         reply_markup=InlineKeyboardMarkup(btn),
                     )
             if batch and not temp.USERS_CANCEL:
@@ -106,14 +105,14 @@ async def users_broadcast(bot, message):
             if stats["deleted"] > 0:
                 STATS_CACHE.clear()
             time_taken = get_readable_time(time.time() - start_time)
-            header = "Users broadcast cancelled!" if temp.USERS_CANCEL else "Users broadcast completed."
+            header = "🛑 <b>User Broadcast · Cancelled</b>" if temp.USERS_CANCEL else "✓ <b>User Broadcast · Complete</b>"
             await _safe_edit(
                 b_sts,
-                f"<b>{header}</b>\nCompleted in <code>{time_taken}</code>\n\n"
-                f"Total Users: <code>{total_users:,}</code>\n"
-                f"Completed: <code>{stats['done']:,} / {total_users:,}</code>\n"
-                f"Success: <code>{stats['success']:,}</code> | Blocked: <code>{stats['blocked']:,}</code>\n"
-                f"Deleted (Pruned): <code>{stats['deleted']:,}</code> | Failed: <code>{stats['failed']:,}</code>",
+                f"{header}\n\n"
+                f"<blockquote>• <b>Duration:</b> <code>{time_taken}</code>\n"
+                f"• <b>Processed:</b> <code>{stats['done']:,}</code> / <code>{total_users:,}</code>\n"
+                f"• <b>Delivered:</b> <code>{stats['success']:,}</code> · <b>Blocked:</b> <code>{stats['blocked']:,}</code>\n"
+                f"• <b>Pruned:</b> <code>{stats['deleted']:,}</code> · <b>Failed:</b> <code>{stats['failed']:,}</code></blockquote>",
             )
         finally:
             temp.USERS_CANCEL = False
@@ -126,11 +125,11 @@ async def groups_broadcast(bot, message):
 
     pin = message.command[0] == 'pin_grp_broadcast'
     b_msg = message.reply_to_message
-    b_sts = await message.reply_text(text='Broadcasting your message to groups...')
+    b_sts = await message.reply_text(text='📢 Starting group broadcast...')
     start_time = time.time()
     stats = {"done": 0, "success": 0, "failed": 0}
     sem = asyncio.Semaphore(BROADCAST_CONCURRENCY)
-    btn = [[InlineKeyboardButton('CANCEL', callback_data='broadcast_cancel#groups')]]
+    btn = [[InlineKeyboardButton('🛑 Cancel Broadcast', callback_data='broadcast_cancel#groups')]]
 
     async def _send_group(cid: int):
         if temp.GROUPS_CANCEL:
@@ -163,23 +162,22 @@ async def groups_broadcast(bot, message):
                     batch.clear()
                     await _safe_edit(
                         b_sts,
-                        f"Groups broadcast in progress...\n\n"
-                        f"Total Groups: <code>{total_chats:,}</code>\n"
-                        f"Completed: <code>{stats['done']:,} / {total_chats:,}</code>\n"
-                        f"Success: <code>{stats['success']:,}</code> | Failed: <code>{stats['failed']:,}</code>",
+                        "<b>⏳ Group Broadcast in Progress</b>\n\n"
+                        f"<blockquote>• <b>Progress:</b> <code>{stats['done']:,}</code> / <code>{total_chats:,}</code>\n"
+                        f"• <b>Delivered:</b> <code>{stats['success']:,}</code> · <b>Failed:</b> <code>{stats['failed']:,}</code></blockquote>",
                         reply_markup=InlineKeyboardMarkup(btn),
                     )
             if batch and not temp.GROUPS_CANCEL:
                 await asyncio.gather(*batch)
 
             time_taken = get_readable_time(time.time() - start_time)
-            header = "Groups broadcast cancelled!" if temp.GROUPS_CANCEL else "Groups broadcast completed."
+            header = "🛑 <b>Group Broadcast · Cancelled</b>" if temp.GROUPS_CANCEL else "✓ <b>Group Broadcast · Complete</b>"
             await _safe_edit(
                 b_sts,
-                f"<b>{header}</b>\nCompleted in <code>{time_taken}</code>\n\n"
-                f"Total Groups: <code>{total_chats:,}</code>\n"
-                f"Completed: <code>{stats['done']:,} / {total_chats:,}</code>\n"
-                f"Success: <code>{stats['success']:,}</code> | Failed: <code>{stats['failed']:,}</code>",
+                f"{header}\n\n"
+                f"<blockquote>• <b>Duration:</b> <code>{time_taken}</code>\n"
+                f"• <b>Processed:</b> <code>{stats['done']:,}</code> / <code>{total_chats:,}</code>\n"
+                f"• <b>Delivered:</b> <code>{stats['success']:,}</code> · <b>Failed:</b> <code>{stats['failed']:,}</code></blockquote>",
             )
         finally:
             temp.GROUPS_CANCEL = False

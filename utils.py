@@ -26,6 +26,7 @@ from info import (
     CHANNELS,
     CUSTOM_FILE_CAPTION,
     FILE_CHANNEL,
+    FILE_FORWARD,
     LOG_CHANNEL,
     SUPPORT_CHAT,
     UPDATE_CHANNEL,
@@ -330,27 +331,122 @@ def format_media_caption(title: str, size: str, raw_caption: Optional[str] = Non
     return str(cap)[:1024]
 
 
+_LANG_SHORT = {
+    "hin": "Hin",
+    "eng": "Eng",
+    "tam": "Tam",
+    "tel": "Tel",
+    "mal": "Mal",
+    "kan": "Kan",
+    "mar": "Mar",
+    "dual": "Dual",
+}
+_COMPILED_QUALITY_RES = {k: re.compile(v, re.IGNORECASE) for k, v in QUALITY_REGEX.items()}
+_COMPILED_LANG_RES = {k: re.compile(v, re.IGNORECASE) for k, v in LANG_REGEX.items()}
+
+
+def extract_media_badges(file_name: Optional[str], file_type: Optional[str] = None) -> dict:
+    """Extract readable quality, language, and extension badges from a title."""
+    raw = str(file_name or "")
+    quality = None
+    for q_key in ("2160p", "1080p", "720p", "480p"):
+        if _COMPILED_QUALITY_RES[q_key].search(raw):
+            quality = "4K" if q_key == "2160p" else q_key
+            break
+
+    lang_code = None
+    lang_full = None
+    lang_short = None
+    for code, label in LANG_OPTIONS:
+        if _COMPILED_LANG_RES[code].search(raw):
+            lang_code = code
+            lang_full = label
+            lang_short = _LANG_SHORT.get(code, label[:3])
+            break
+
+    ext_match = re.search(r"\b(mkv|mp4|avi|webm|mov|m4v|mp3|flac|aac|m4a)\b", raw, re.IGNORECASE)
+    ext = ext_match.group(1).upper() if ext_match else (file_type.upper() if file_type else "FILE")
+    return {
+        "quality": quality,
+        "lang": lang_short,
+        "lang_full": lang_full,
+        "lang_code": lang_code,
+        "ext": ext,
+    }
+
+
+def format_tag_first_button_label(
+    file_name: Optional[str],
+    file_size: int,
+    file_type: Optional[str] = None,
+    max_len: int = 58,
+) -> str:
+    """Option B tag-first label so Size, Quality & Language never truncate on mobile."""
+    badges = extract_media_badges(file_name, file_type)
+    tag_parts = [get_size(file_size or 0)]
+    if badges["quality"]:
+        tag_parts.append(badges["quality"])
+    if badges["lang"]:
+        tag_parts.append(badges["lang"])
+    prefix = f"[{' · '.join(tag_parts)}] "
+
+    title = " ".join(str(file_name or "Untitled").split())
+    avail = max(12, max_len - len(prefix))
+    if len(title) > avail:
+        title = title[: avail - 1].rstrip() + "…"
+    return f"{prefix}{title}"
+
+
 def generate_file_buttons(files, pre: str, single_button: bool):
-    """Shared inline keyboard builder for PM and Group search results."""
+    """Shared Option B tag-first inline keyboard builder for PM, Group & Recent lists."""
     if single_button:
         return [
-            [InlineKeyboardButton(text=f"[{get_size(f.file_size)}] {f.file_name}", callback_data=f"{pre}#{f.file_id}")]
+            [
+                InlineKeyboardButton(
+                    text=format_tag_first_button_label(
+                        f.file_name,
+                        getattr(f, "file_size", 0),
+                        getattr(f, "file_type", None),
+                    ),
+                    callback_data=f"{pre}#{f.file_id}",
+                )
+            ]
             for f in files
         ]
-    return [
-        [
-            InlineKeyboardButton(text=f"{f.file_name}", callback_data=f"{pre}#{f.file_id}"),
-            InlineKeyboardButton(text=get_size(f.file_size), callback_data=f"{pre}#{f.file_id}"),
-        ]
-        for f in files
-    ]
+    rows = []
+    for f in files:
+        badges = extract_media_badges(f.file_name, getattr(f, "file_type", None))
+        tags = [t for t in (badges["quality"], badges["lang"]) if t]
+        title = " ".join(str(f.file_name or "Untitled").split())
+        label = f"[{' · '.join(tags)}] {title}" if tags else title
+        rows.append([
+            InlineKeyboardButton(text=label[:44], callback_data=f"{pre}#{f.file_id}"),
+            InlineKeyboardButton(text=get_size(getattr(f, "file_size", 0)), callback_data=f"{pre}#{f.file_id}"),
+        ])
+    return rows
+
+
+def format_search_caption(query_text: str, total: int, quality: Optional[str] = None, lang: Optional[str] = None) -> str:
+    """Unified clean HTML search summary card shared by Group and PM filters."""
+    tags = []
+    if quality:
+        tags.append("4K" if quality == "2160p" else quality.upper())
+    if lang:
+        tags.append(dict(LANG_OPTIONS).get(lang, lang.upper()))
+    tag_str = f" · <code>{' · '.join(tags)}</code>" if tags else ""
+    return (
+        "<b>🔍 Search Results</b>\n"
+        f"<blockquote><b>Query:</b> <code>{html.escape(str(query_text))}</code>{tag_str}\n"
+        f"<b>Matches:</b> <code>{total:,}</code> files</blockquote>\n"
+        "<i>Tap any file below to open it in our channel:</i>"
+    )
 
 
 def build_filter_rows(key: str, quality: Optional[str] = None, lang: Optional[str] = None, menu: Optional[str] = None):
     """Build sleek collapsible Quality / Language filter chip rows for search menus."""
-    q_label = f"🎞 {quality}" if quality else "🎞 Quality"
+    q_label = f"🎞 {('4K' if quality == '2160p' else quality)} ✓" if quality else "🎞 Quality"
     l_name = dict(LANG_OPTIONS).get(lang, lang) if lang else None
-    l_label = f"🌐 {l_name}" if l_name else "🌐 Language"
+    l_label = f"🌐 {l_name} ✓" if l_name else "🌐 Language"
 
     rows = []
     header = [
@@ -358,12 +454,12 @@ def build_filter_rows(key: str, quality: Optional[str] = None, lang: Optional[st
         InlineKeyboardButton(l_label, callback_data=f"fmenu#l#{key}"),
     ]
     if quality or lang:
-        header.append(InlineKeyboardButton("✖ Clear", callback_data=f"fset#clear#{key}"))
+        header.append(InlineKeyboardButton("✕ Reset", callback_data=f"fset#clear#{key}"))
     rows.append(header)
 
     if menu == "q":
         rows.append([
-            InlineKeyboardButton(f"{'• ' if quality == q else ''}{q.upper() if q != '2160p' else '4K'}", callback_data=f"fset#q:{q}#{key}")
+            InlineKeyboardButton(f"{'• ' if quality == q else ''}{'4K' if q == '2160p' else q.upper()}", callback_data=f"fset#q:{q}#{key}")
             for q in QUALITY_OPTIONS
         ])
     elif menu == "l":
@@ -374,6 +470,59 @@ def build_filter_rows(key: str, quality: Optional[str] = None, lang: Optional[st
         rows.append(lang_btns[:4])
         rows.append(lang_btns[4:8])
     return rows
+
+
+def build_search_markup(
+    files,
+    key: str,
+    req: int,
+    offset: int,
+    n_offset,
+    total: int,
+    next_prefix: str = "next",
+    file_prefix: str = "file",
+    quality: Optional[str] = None,
+    lang: Optional[str] = None,
+    menu: Optional[str] = None,
+    pages_cb: str = "pages",
+) -> InlineKeyboardMarkup:
+    """Shared Group/PM search keyboard with Option B tag-first buttons, pagination, filters, and Close."""
+    btn = generate_file_buttons(files, file_prefix, bool(get_bot_setting('SINGLE_BUTTON', True)))
+    total_pages = max(1, (int(total) + 9) // 10)
+    current_page = (offset // 10) + 1
+    if total_pages > 1 or offset > 0:
+        nav_row = []
+        if offset > 0:
+            nav_row.append(InlineKeyboardButton("‹ Prev", callback_data=f"{next_prefix}_{req}_{key}_{max(0, offset - 10)}"))
+        nav_row.append(InlineKeyboardButton(f"{current_page} / {total_pages}", callback_data=pages_cb))
+        if str(n_offset).isdigit() and int(n_offset) > 0:
+            nav_row.append(InlineKeyboardButton("Next ›", callback_data=f"{next_prefix}_{req}_{key}_{n_offset}"))
+        btn.append(nav_row)
+    btn.extend(build_filter_rows(key, quality=quality, lang=lang, menu=menu))
+    btn.append([InlineKeyboardButton("✕ Close", callback_data="close_data")])
+    return InlineKeyboardMarkup(btn)
+
+
+def build_delivery_notice_markup(channel_link: str) -> InlineKeyboardMarkup:
+    """Consistent delivery notice keyboard pointing strictly to FILE_CHANNEL post."""
+    rows = [[InlineKeyboardButton("📂 Open File in Channel", url=channel_link)]]
+    footer = []
+    if FILE_FORWARD:
+        footer.append(InlineKeyboardButton("📢 File Channel", url=FILE_FORWARD))
+    footer.append(InlineKeyboardButton("✕ Close", callback_data="close_data"))
+    rows.append(footer)
+    return InlineKeyboardMarkup(rows)
+
+
+def build_force_sub_markup(invite_link: str, claim_cb: str) -> InlineKeyboardMarkup:
+    """Conversion-focused Force-Sub prompt keyboard."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📢 Join Updates Channel", url=invite_link)],
+        [
+            InlineKeyboardButton("✅ Claim Access", callback_data=claim_cb),
+            InlineKeyboardButton("✕ Close", callback_data="close_data"),
+        ],
+    ])
 
 
 async def get_http_session() -> aiohttp.ClientSession:
@@ -477,15 +626,17 @@ async def deliver_to_file_channel(
         delay=delay_min,
         source=safe_source,
     )[:1024]
+    ch_buttons = []
+    if UPDATE_CHANNEL:
+        ch_buttons.append(InlineKeyboardButton("📢 Updates Channel", url=UPDATE_CHANNEL))
+    ch_buttons.append(InlineKeyboardButton("⏳ Auto-Delete Info", callback_data="delinfo"))
     file_send = await client.send_cached_media(
         chat_id=FILE_CHANNEL,
         file_id=file_id,
         caption=file_cap,
         protect_content=protect_content,
         parse_mode=enums.ParseMode.HTML,
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("📢 Updates", url=UPDATE_CHANNEL), InlineKeyboardButton("⏳ Why Auto-Delete?", callback_data="delinfo")],
-        ]),
+        reply_markup=InlineKeyboardMarkup([ch_buttons]),
     )
     if get_bot_setting('AUTO_DELETE', False):
         asyncio.create_task(safe_delete(file_send, delay_min * 60))
@@ -542,19 +693,20 @@ async def get_force_sub_link(client) -> Optional[str]:
     return link
 
 
-async def is_subscribed(bot, query):
+async def is_subscribed(bot, query, force_refresh: bool = False):
     if not AUTH_CHANNEL:
         return True
     if not getattr(query, "from_user", None):
         return False
     uid = query.from_user.id
-    cached = SUB_CACHE.get(uid)
-    if cached is not None:
-        return cached
+    if not force_refresh:
+        cached = SUB_CACHE.get(uid)
+        if cached is not None:
+            return cached
     try:
         user = await bot.get_chat_member(AUTH_CHANNEL, uid)
     except UserNotParticipant:
-        SUB_CACHE[uid] = False
+        SUB_CACHE.pop(uid, None)
         return False
     except Exception as e:
         logger.warning(f"Error checking subscription: {e}")
@@ -562,6 +714,8 @@ async def is_subscribed(bot, query):
     result = user.status != enums.ChatMemberStatus.BANNED
     if result:
         SUB_CACHE[uid] = True
+    else:
+        SUB_CACHE.pop(uid, None)
     return result
 
 
@@ -795,26 +949,25 @@ async def build_admin_info_text() -> str:
     disk_pct = (db_stats['total_size'] / 536870912) * 100.0
 
     return (
-        "<b>┏━━〔 🩺 𝗦𝗬𝗦𝗧𝗘𝗠 𝗛𝗘𝗔𝗟𝗧𝗛 〕━━┓</b>\n\n"
-        f"• <b>Version:</b> <code>v{BOT_VERSION}</code> | <b>Python:</b> <code>{platform.python_version()}</code>\n"
+        "<b>🩺 System Health</b>\n\n"
+        "<blockquote><b>📦 Runtime &amp; Deploy</b>\n"
+        f"• <b>Version:</b> <code>v{BOT_VERSION}</code> · <b>Python:</b> <code>{platform.python_version()}</code>\n"
         f"• <b>Repo:</b> <code>{html.escape(deploy['repo'])}</code> (<code>{html.escape(deploy['branch'])}</code>)\n"
         f"• <b>Commit:</b> <code>{html.escape(deploy['commit'])}</code>\n"
-        f"• <b>Uptime:</b> <code>{d}d {h}h {m}m {s}s</code>\n"
-        f"• <b>RAM (RSS):</b> <code>{ram_mb:.1f} MB</code>\n\n"
-        "<b>⚡ Cache Performance</b>\n"
-        f"• <b>Search Cache:</b> <code>{len(SEARCH_CACHE)}/{SEARCH_CACHE.maxsize}</code> (Hit: <code>{SEARCH_CACHE.hit_rate():.1f}%</code>)\n"
-        f"• <b>File Cache:</b> <code>{len(FILE_CACHE)}/{FILE_CACHE.maxsize}</code> (Hit: <code>{FILE_CACHE.hit_rate():.1f}%</code>)\n"
-        f"• <b>Sub Cache:</b> <code>{len(SUB_CACHE)}/{SUB_CACHE.maxsize}</code> (Hit: <code>{SUB_CACHE.hit_rate():.1f}%</code>)\n"
-        f"• <b>Admin Cache:</b> <code>{len(CHAT_ADMIN_CACHE)}/{CHAT_ADMIN_CACHE.maxsize}</code> (Hit: <code>{CHAT_ADMIN_CACHE.hit_rate():.1f}%</code>)\n\n"
-        "<b>💾 Atlas M0 Disk Usage</b>\n"
+        f"• <b>Uptime:</b> <code>{d}d {h}h {m}m {s}s</code> · <b>RAM:</b> <code>{ram_mb:.1f} MB</code></blockquote>\n\n"
+        "<blockquote><b>⚡ Cache Hit Rates</b>\n"
+        f"• <b>Search:</b> <code>{len(SEARCH_CACHE)}/{SEARCH_CACHE.maxsize}</code> (<code>{SEARCH_CACHE.hit_rate():.1f}%</code>)\n"
+        f"• <b>File:</b> <code>{len(FILE_CACHE)}/{FILE_CACHE.maxsize}</code> (<code>{FILE_CACHE.hit_rate():.1f}%</code>)\n"
+        f"• <b>Sub / Admin:</b> <code>{SUB_CACHE.hit_rate():.1f}%</code> / <code>{CHAT_ADMIN_CACHE.hit_rate():.1f}%</code></blockquote>\n\n"
+        "<blockquote><b>💾 Atlas M0 Storage</b>\n"
         f"• <b>Used:</b> <code>{get_size(db_stats['total_size'])}</code> / <code>512.00 MB</code> (<code>{disk_pct:.1f}%</code>)\n"
-        f"• <b>Tracked Search Terms:</b> <code>{len(_SEARCH_COUNTS)}</code>\n"
-        "<b>┗━━━━━━━━━━━━━━━━━━┛</b>"
+        f"• <b>Tracked Terms:</b> <code>{len(_SEARCH_COUNTS)}</code></blockquote>"
     )
 
 
 def build_home_screen(user):
-    """Return modern v6.4.0 separate home text and inline keyboards for admins vs normal users."""
+    """Return balanced 2-column home text and keyboards for admins vs normal users."""
+    add_group_url = f"https://t.me/{temp.U_NAME}?startgroup=true"
     if user and user.id in ADMINS:
         deploy = get_deploy_info()
         text = script.ADMIN_START_TXT.format(
@@ -828,42 +981,46 @@ def build_home_screen(user):
         )
         buttons = [
             [
-                InlineKeyboardButton('📊 Stats', callback_data='admin_stats'),
-                InlineKeyboardButton('⚙️ Settings', callback_data='admin_settings'),
-                InlineKeyboardButton('🩺 Health', callback_data='admin_info'),
+                InlineKeyboardButton("📊 Live Stats", callback_data="admin_stats"),
+                InlineKeyboardButton("⚙️ Bot Settings", callback_data="admin_settings"),
             ],
             [
-                InlineKeyboardButton('🛠 Commands', callback_data='admin_cmds'),
+                InlineKeyboardButton("🩺 System Health", callback_data="admin_info"),
+                InlineKeyboardButton("🛠 Commands", callback_data="admin_cmds"),
             ],
             [
-                InlineKeyboardButton('🆕 Recent', callback_data='user_recent'),
-                InlineKeyboardButton('🔥 Top Searches', callback_data='user_top'),
+                InlineKeyboardButton("🆕 Recent Files", callback_data="user_recent"),
+                InlineKeyboardButton("🔥 Top Searches", callback_data="user_top"),
             ],
             [
-                InlineKeyboardButton('📖 Help', callback_data='help'),
-                InlineKeyboardButton('ℹ️ About', callback_data='about'),
+                InlineKeyboardButton("📖 User Guide", callback_data="help"),
+                InlineKeyboardButton("ℹ️ About", callback_data="about"),
             ],
-            [InlineKeyboardButton('➕ Add Me To A Group ➕', url=f'http://t.me/{temp.U_NAME}?startgroup=true')],
+            [InlineKeyboardButton("＋ Add Bot to Group", url=add_group_url)],
         ]
         return text, InlineKeyboardMarkup(buttons)
 
     mention = user.mention if user else "User"
     text = script.START_TXT.format(mention, temp.U_NAME, temp.B_NAME)
+    row3 = [InlineKeyboardButton("🔐 Access Pass", callback_data="user_verify_status")]
+    if SUPPORT_CHAT:
+        row3.append(InlineKeyboardButton("💬 Support", url=SUPPORT_CHAT))
+    row4 = []
+    if UPDATE_CHANNEL:
+        row4.append(InlineKeyboardButton("📢 Updates Channel", url=UPDATE_CHANNEL))
+    row4.append(InlineKeyboardButton("＋ Add to Group", url=add_group_url))
+
     buttons = [
-        [InlineKeyboardButton('➕ Add Me To Your Group ➕', url=f'http://t.me/{temp.U_NAME}?startgroup=true')],
         [
-            InlineKeyboardButton('🆕 Recent', callback_data='user_recent'),
-            InlineKeyboardButton('🔥 Top Searches', callback_data='user_top'),
+            InlineKeyboardButton("🆕 Recent Files", callback_data="user_recent"),
+            InlineKeyboardButton("🔥 Top Searches", callback_data="user_top"),
         ],
         [
-            InlineKeyboardButton('📖 Help', callback_data='help'),
-            InlineKeyboardButton('ℹ️ About', callback_data='about'),
+            InlineKeyboardButton("📖 User Guide", callback_data="help"),
+            InlineKeyboardButton("ℹ️ About", callback_data="about"),
         ],
-        [
-            InlineKeyboardButton('🔐 Verify', callback_data='user_verify_status'),
-            InlineKeyboardButton('📢 Updates', url=UPDATE_CHANNEL),
-            InlineKeyboardButton('💬 Support', url=SUPPORT_CHAT),
-        ],
+        row3,
+        row4,
     ]
     return text, InlineKeyboardMarkup(buttons)
 
@@ -894,57 +1051,167 @@ def is_maintenance_active(user_id: Optional[int] = None) -> bool:
     return True
 
 
-def build_admin_settings_text() -> str:
-    def _st(k):
+SETTINGS_TABS = (
+    ("search", "Search"),
+    ("delivery", "Delivery"),
+    ("access", "Access"),
+    ("system", "System"),
+)
+
+_SETTING_TAB_MAP = {
+    "PM_FILTER_ON": "search",
+    "INLINE_PUBLIC": "search",
+    "USE_CAPTION_FILTER": "search",
+    "SPELL_CHECK_REPLY": "search",
+    "SINGLE_BUTTON": "search",
+    "P_TTI_SHOW_OFF": "delivery",
+    "PROTECT_CONTENT": "delivery",
+    "AUTO_DELETE": "delivery",
+    "GROUP_AUTO_CLEAN": "delivery",
+    "DELETE_DELAY_MIN": "delivery",
+    "IS_VERIFY": "access",
+    "AUTO_PROMO": "access",
+    "NEW_FILE_NOTIFY": "access",
+    "PROMO_INTERVAL_HOURS": "access",
+    "NOTIFY_LIMITS": "access",
+    "MAINTENANCE_MODE": "system",
+}
+
+
+def get_setting_tab(key: str) -> str:
+    return _SETTING_TAB_MAP.get(str(key).upper(), "search")
+
+
+def build_admin_settings_text(category: str = "search") -> str:
+    cat = category if category in ("search", "delivery", "access", "system") else "search"
+
+    def _onoff(k):
         return "ON" if get_bot_setting(k, False) else "OFF"
 
-    inline_mode = "PUBLIC" if get_bot_setting('INLINE_PUBLIC', True) else "ADMIN ONLY"
+    if cat == "delivery":
+        body = (
+            f"• <b>Delivery Path (<code>P_TTI_SHOW_OFF</code>):</b> <code>{'PM Link → Channel' if get_bot_setting('P_TTI_SHOW_OFF', False) else 'Direct Channel'}</code>\n"
+            f"• <b>Forward Protection (<code>PROTECT_CONTENT</code>):</b> <code>{_onoff('PROTECT_CONTENT')}</code>\n"
+            f"• <b>Auto-Delete Files (<code>AUTO_DELETE</code>):</b> <code>{_onoff('AUTO_DELETE')}</code>\n"
+            f"• <b>Group Auto-Clean (<code>GROUP_AUTO_CLEAN</code>):</b> <code>{_onoff('GROUP_AUTO_CLEAN')}</code>\n"
+            f"• <b>Auto-Delete Timer (<code>DELETE_DELAY_MIN</code>):</b> <code>{get_bot_setting('DELETE_DELAY_MIN', 10)} min</code>"
+        )
+        tab_title = "Delivery &amp; Cleanup"
+    elif cat == "access":
+        body = (
+            f"• <b>User Verification (<code>IS_VERIFY</code>):</b> <code>{_onoff('IS_VERIFY')}</code>\n"
+            f"• <b>Auto Group Promo (<code>AUTO_PROMO</code>):</b> <code>{_onoff('AUTO_PROMO')}</code>\n"
+            f"• <b>New File Alerts (<code>NEW_FILE_NOTIFY</code>):</b> <code>{_onoff('NEW_FILE_NOTIFY')}</code>\n"
+            f"• <b>Promo Interval (<code>PROMO_INTERVAL_HOURS</code>):</b> <code>{get_bot_setting('PROMO_INTERVAL_HOURS', 4)}h</code>\n"
+            f"• <b>Notify Batch (<code>NOTIFY_LIMITS</code>):</b> <code>U:{get_bot_setting('NOTIFY_USERS_LIMIT', 5)} · G:{get_bot_setting('NOTIFY_GROUPS_LIMIT', 3)}</code>"
+        )
+        tab_title = "Access &amp; Growth"
+    elif cat == "system":
+        body = (
+            f"• <b>Maintenance Lock (<code>MAINTENANCE_MODE</code>):</b> <code>{_onoff('MAINTENANCE_MODE')}</code>\n"
+            f"• <b>Indexed Channels:</b> <code>{len(CHANNELS)}</code>\n"
+            f"• <b>Bot Release:</b> <code>v{BOT_VERSION}</code>"
+        )
+        tab_title = "System Controls"
+    else:
+        inline_mode = "Public" if get_bot_setting('INLINE_PUBLIC', True) else "Admins Only"
+        body = (
+            f"• <b>PM Search (<code>PM_FILTER_ON</code>):</b> <code>{_onoff('PM_FILTER_ON')}</code>\n"
+            f"• <b>Inline Mode (<code>INLINE_PUBLIC</code>):</b> <code>{inline_mode}</code>\n"
+            f"• <b>Caption Filter (<code>USE_CAPTION_FILTER</code>):</b> <code>{_onoff('USE_CAPTION_FILTER')}</code>\n"
+            f"• <b>Spell Suggestions (<code>SPELL_CHECK_REPLY</code>):</b> <code>{_onoff('SPELL_CHECK_REPLY')}</code>\n"
+            f"• <b>Single Button Style (<code>SINGLE_BUTTON</code>):</b> <code>{_onoff('SINGLE_BUTTON')}</code>"
+        )
+        tab_title = "Search &amp; Filters"
+
     return (
-        f"<b>┏━━〔 ⚙️ 𝗦𝗘𝗧𝗧𝗜𝗡𝗚𝗦 · v{BOT_VERSION} 〕━━┓</b>\n"
-        "<i>Tap any button to toggle ON/OFF (saved in CAPS):</i>\n\n"
-        f"• <b>IS_VERIFY:</b> <code>{_st('IS_VERIFY')}</code> · <b>PM_FILTER_ON:</b> <code>{_st('PM_FILTER_ON')}</code>\n"
-        f"• <b>USE_CAPTION_FILTER:</b> <code>{_st('USE_CAPTION_FILTER')}</code> · <b>PROTECT_CONTENT:</b> <code>{_st('PROTECT_CONTENT')}</code>\n"
-        f"• <b>SINGLE_BUTTON:</b> <code>{_st('SINGLE_BUTTON')}</code> · <b>SPELL_CHECK_REPLY:</b> <code>{_st('SPELL_CHECK_REPLY')}</code>\n"
-        f"• <b>AUTO_DELETE:</b> <code>{_st('AUTO_DELETE')}</code> · <b>P_TTI_SHOW_OFF:</b> <code>{_st('P_TTI_SHOW_OFF')}</code>\n"
-        f"• <b>GROUP_AUTO_CLEAN:</b> <code>{_st('GROUP_AUTO_CLEAN')}</code> · <b>MAINTENANCE_MODE:</b> <code>{_st('MAINTENANCE_MODE')}</code>\n"
-        f"• <b>AUTO_PROMO:</b> <code>{_st('AUTO_PROMO')}</code> (<code>{get_bot_setting('PROMO_INTERVAL_HOURS', 4)}h</code>) · <b>INLINE_PUBLIC:</b> <code>{inline_mode}</code>\n"
-        f"• <b>NEW_FILE_NOTIFY:</b> <code>{_st('NEW_FILE_NOTIFY')}</code> (U:<code>{get_bot_setting('NOTIFY_USERS_LIMIT', 5)}</code> G:<code>{get_bot_setting('NOTIFY_GROUPS_LIMIT', 3)}</code>)\n"
-        f"• <b>DELETE_DELAY_MIN:</b> <code>{get_bot_setting('DELETE_DELAY_MIN', 10)}m</code> · <b>Channels:</b> <code>{len(CHANNELS)}</code>\n"
-        "<b>┗━━━━━━━━━━━━━━━━━━┛</b>"
+        f"<b>⚙️ Bot Settings · {tab_title}</b>\n\n"
+        f"<blockquote>{body}</blockquote>\n\n"
+        "<i>Switch tabs or tap any control below to update live (saved in CAPS):</i>"
     )
 
 
-def build_admin_settings_markup() -> InlineKeyboardMarkup:
-    def _btn(label: str, key: str):
-        icon = "✅" if get_bot_setting(key, False) else "❌"
-        return InlineKeyboardButton(f"{icon} {label}", callback_data=f"bset#toggle#{key}")
+def build_admin_settings_markup(category: str = "search") -> InlineKeyboardMarkup:
+    cat = category if category in ("search", "delivery", "access", "system") else "search"
 
-    delay = get_bot_setting('DELETE_DELAY_MIN', 10)
-    promo_h = get_bot_setting('PROMO_INTERVAL_HOURS', 4)
-    u_lim = get_bot_setting('NOTIFY_USERS_LIMIT', 5)
-    g_lim = get_bot_setting('NOTIFY_GROUPS_LIMIT', 3)
-    inline_btn_text = "🌐 Inline: Public" if get_bot_setting('INLINE_PUBLIC', True) else "🔒 Inline: Admin"
-    return InlineKeyboardMarkup([
-        [_btn("IS_VERIFY", "IS_VERIFY"), _btn("PM_FILTER_ON", "PM_FILTER_ON")],
-        [_btn("CAPTION_FILTER", "USE_CAPTION_FILTER"), _btn("PROTECT_CONTENT", "PROTECT_CONTENT")],
-        [_btn("SINGLE_BUTTON", "SINGLE_BUTTON"), _btn("SPELL_CHECK", "SPELL_CHECK_REPLY")],
-        [_btn("AUTO_DELETE", "AUTO_DELETE"), _btn("P_TTI_SHOW_OFF", "P_TTI_SHOW_OFF")],
-        [_btn("GRP_AUTO_CLEAN", "GROUP_AUTO_CLEAN"), _btn("MAINTENANCE", "MAINTENANCE_MODE")],
-        [_btn("AUTO_PROMO", "AUTO_PROMO"), _btn("NEW_FILE_NOTIFY", "NEW_FILE_NOTIFY")],
-        [
-            InlineKeyboardButton(inline_btn_text, callback_data="bset#toggle#INLINE_PUBLIC"),
-            InlineKeyboardButton(f"⏱ Delay: {delay}m", callback_data="bset#cycle#DELETE_DELAY_MIN"),
-        ],
-        [
-            InlineKeyboardButton(f"⏰ Promo: {promo_h}h", callback_data="bset#cycle#PROMO_INTERVAL_HOURS"),
-            InlineKeyboardButton(f"🔔 U:{u_lim} G:{g_lim}", callback_data="bset#cycle#NOTIFY_LIMITS"),
-        ],
-        [
-            InlineKeyboardButton("📢 Send Promo Now", callback_data="bset#promo_now#0"),
-            InlineKeyboardButton("🔄 Reset Defaults", callback_data="bset#reset#0"),
-        ],
-        [InlineKeyboardButton("🏠 Admin Hub", callback_data="start")],
+    def _toggle_btn(label: str, key: str):
+        icon = "🟢" if get_bot_setting(key, False) else "⚪"
+        state = "ON" if get_bot_setting(key, False) else "OFF"
+        return InlineKeyboardButton(f"{icon} {label}: {state}", callback_data=f"bset#toggle#{key}")
+
+    tab_row = [
+        InlineKeyboardButton(
+            f"{'• ' if cat == tid else ''}{tlabel}",
+            callback_data=f"bset#tab#{tid}",
+        )
+        for tid, tlabel in SETTINGS_TABS
+    ]
+    rows = [tab_row]
+
+    if cat == "delivery":
+        delay = get_bot_setting('DELETE_DELAY_MIN', 10)
+        ptt_label = "🔗 Via PM Start" if get_bot_setting('P_TTI_SHOW_OFF', False) else "📂 Direct Channel"
+        rows.extend([
+            [
+                InlineKeyboardButton(ptt_label, callback_data="bset#toggle#P_TTI_SHOW_OFF"),
+                _toggle_btn("Protect", "PROTECT_CONTENT"),
+            ],
+            [
+                _toggle_btn("Auto-Del", "AUTO_DELETE"),
+                _toggle_btn("Grp Clean", "GROUP_AUTO_CLEAN"),
+            ],
+            [
+                InlineKeyboardButton(f"⏱ Auto-Delete Timer: {delay} min", callback_data="bset#cycle#DELETE_DELAY_MIN"),
+            ],
+        ])
+    elif cat == "access":
+        promo_h = get_bot_setting('PROMO_INTERVAL_HOURS', 4)
+        u_lim = get_bot_setting('NOTIFY_USERS_LIMIT', 5)
+        g_lim = get_bot_setting('NOTIFY_GROUPS_LIMIT', 3)
+        rows.extend([
+            [
+                _toggle_btn("Verify", "IS_VERIFY"),
+                _toggle_btn("Auto Promo", "AUTO_PROMO"),
+            ],
+            [
+                _toggle_btn("New File Alert", "NEW_FILE_NOTIFY"),
+                InlineKeyboardButton(f"⏰ Promo: Every {promo_h}h", callback_data="bset#cycle#PROMO_INTERVAL_HOURS"),
+            ],
+            [
+                InlineKeyboardButton(f"🔔 Batch: U:{u_lim} G:{g_lim}", callback_data="bset#cycle#NOTIFY_LIMITS"),
+                InlineKeyboardButton("📢 Send Promo Now", callback_data="bset#promo_now#0"),
+            ],
+        ])
+    elif cat == "system":
+        rows.extend([
+            [
+                _toggle_btn("Maintenance Mode", "MAINTENANCE_MODE"),
+            ],
+            [
+                InlineKeyboardButton("🔄 Reset All Defaults", callback_data="bset#reset#0"),
+            ],
+        ])
+    else:
+        inline_btn = "🌐 Inline: Public" if get_bot_setting('INLINE_PUBLIC', True) else "🔒 Inline: Admins"
+        rows.extend([
+            [
+                _toggle_btn("PM Search", "PM_FILTER_ON"),
+                InlineKeyboardButton(inline_btn, callback_data="bset#toggle#INLINE_PUBLIC"),
+            ],
+            [
+                _toggle_btn("Caption Filter", "USE_CAPTION_FILTER"),
+                _toggle_btn("Spell Check", "SPELL_CHECK_REPLY"),
+            ],
+            [
+                _toggle_btn("Single Button", "SINGLE_BUTTON"),
+            ],
+        ])
+
+    rows.append([
+        InlineKeyboardButton("‹ Admin Hub", callback_data="start"),
+        InlineKeyboardButton("✕ Close", callback_data="close_data"),
     ])
+    return InlineKeyboardMarkup(rows)
 
 
 def extract_time(time_val: str) -> Optional[datetime]:

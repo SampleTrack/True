@@ -25,20 +25,26 @@ disabled_group = filters.create(disabled_chat)
 @Client.on_message(filters.private & banned_user & filters.incoming)
 async def ban_reply(bot, message):
     ban = await db.get_ban_status(message.from_user.id)
-    await message.reply(f'Sorry Dude, You are Banned to use Me. \nBan Reason: {ban["ban_reason"]}')
+    reason = html.escape(str(ban.get("ban_reason", "Policy violation")))
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton("💬 Support", url=SUPPORT_CHAT)]]) if SUPPORT_CHAT else None
+    await message.reply(
+        "<b>🚫 Access Restricted</b>\n\n"
+        f"<blockquote>You are banned from using this bot.\n<b>Reason:</b> <code>{reason}</code></blockquote>",
+        parse_mode=enums.ParseMode.HTML,
+        reply_markup=markup,
+    )
 
 
 @Client.on_message(filters.group & disabled_group & filters.incoming)
 async def grp_bd(bot, message):
-    buttons = [[InlineKeyboardButton('Support', url=SUPPORT_CHAT)]]
-    reply_markup = InlineKeyboardMarkup(buttons)
+    reply_markup = InlineKeyboardMarkup([[InlineKeyboardButton("💬 Support", url=SUPPORT_CHAT)]]) if SUPPORT_CHAT else None
     vazha = await db.get_chat(message.chat.id)
     reason = vazha.get('reason', 'No reason provided') if isinstance(vazha, dict) else 'No reason provided'
     k = await message.reply(
         text=(
-            "CHAT NOT ALLOWED 🐞\n\n"
-            "My admins has restricted me from working here ! "
-            f"If you want to know more about it contact support..\nReason : <code>{html.escape(str(reason))}</code>."
+            "<b>🚫 Chat Not Allowed</b>\n\n"
+            "<blockquote>Admins restricted this bot from operating here.\n"
+            f"<b>Reason:</b> <code>{html.escape(str(reason))}</code></blockquote>"
         ),
         parse_mode=enums.ParseMode.HTML,
         reply_markup=reply_markup,

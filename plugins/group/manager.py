@@ -428,12 +428,10 @@ async def _run_safe_purge(
                 pct = min(99, int((scanned_ids / total_span) * 100))
                 try:
                     await status_msg.edit_text(
-                        f"🧹 <b>{mode_label} Running ({pct}%)</b>\n"
-                        f"• <b>Target:</b> {html.escape(label)} (<code>{target_chat_id}</code>)\n"
-                        f"• <b>Actually Deleted:</b> <code>{deleted_total:,}</code>\n"
-                        f"• <b>Admin/Pinned Skipped:</b> <code>{skipped_total:,}</code>\n"
-                        f"• <b>Errors / Blocked:</b> <code>{failed_total + older_48h_total:,}</code>\n"
-                        f"• <b>Remaining IDs:</b> <code>{current_end:,}</code>",
+                        f"<b>⏳ {mode_label} Running ({pct}%)</b>\n\n"
+                        f"<blockquote>• <b>Target:</b> {html.escape(label)} (<code>{target_chat_id}</code>)\n"
+                        f"• <b>Deleted:</b> <code>{deleted_total:,}</code> · <b>Protected:</b> <code>{skipped_total:,}</code>\n"
+                        f"• <b>Blocked / Old:</b> <code>{failed_total + older_48h_total:,}</code> · <b>Left IDs:</b> <code>{current_end:,}</code></blockquote>",
                         parse_mode=enums.ParseMode.HTML,
                         reply_markup=stop_markup,
                     )
@@ -448,28 +446,26 @@ async def _run_safe_purge(
 
     elapsed = int(max(0.0, time.monotonic() - started_at))
     if stopped_by_user:
-        header = f"🛑 {mode_label} Stopped"
+        header = f"🛑 {mode_label} · Stopped"
     elif last_error or failed_total > 0:
-        header = f"⚠️ {mode_label} Finished With Notices" if deleted_total > 0 else f"❌ {mode_label} Failed"
+        header = f"⚠️ {mode_label} · Partial" if deleted_total > 0 else f"✕ {mode_label} · Failed"
     else:
-        header = f"✅ {mode_label} Complete"
+        header = f"✓ {mode_label} · Complete"
 
     lines = [
-        f"<b>┏━━〔 {header} 〕━━┓</b>",
-        f"• <b>Target:</b> {html.escape(label)} (<code>{target_chat_id}</code>)",
+        f"<b>{header}</b>\n",
+        f"<blockquote>• <b>Target:</b> {html.escape(label)} (<code>{target_chat_id}</code>)",
         f"• <b>Range Scanned:</b> <code>{start_id:,}</code> → <code>{end_id:,}</code>",
-        f"• <b>Real Messages Found:</b> <code>{found_total:,}</code>",
-        f"• <b>Actually Deleted:</b> <code>{deleted_total:,}</code>",
-        f"• <b>Admin / Pinned Kept:</b> <code>{skipped_total:,}</code>",
+        f"• <b>Real Messages:</b> <code>{found_total:,}</code> · <b>Deleted:</b> <code>{deleted_total:,}</code>",
+        f"• <b>Protected (Admin/Pinned):</b> <code>{skipped_total:,}</code>",
     ]
     if older_48h_total:
-        lines.append(f"• <b>Skipped (&gt;48h Telegram Limit):</b> <code>{older_48h_total:,}</code>")
+        lines.append(f"• <b>Skipped (&gt;48h Limit):</b> <code>{older_48h_total:,}</code>")
     if failed_total:
         lines.append(f"• <b>Failed / Blocked:</b> <code>{failed_total:,}</code>")
-    lines.append(f"• <b>Duration:</b> <code>{elapsed}s</code>")
+    lines.append(f"• <b>Duration:</b> <code>{elapsed}s</code></blockquote>")
     if last_error:
-        lines.append(f"• <b>Telegram Error/Notice:</b> <code>{html.escape(last_error)}</code>")
-    lines.append("<b>┗━━━━━━━━━━━━━━━━━━┛</b>")
+        lines.append(f"\n<blockquote><b>Notice:</b> <code>{html.escape(last_error)}</code></blockquote>")
 
     try:
         await status_msg.edit_text("\n".join(lines), parse_mode=enums.ParseMode.HTML)
@@ -555,14 +551,11 @@ async def group_info_cmd(client: Client, message: Message):
     db_status = await db.get_chat(chat.id)
     state = "Disabled" if (isinstance(db_status, dict) and db_status.get("is_disabled")) else "Active"
     await message.reply_text(
-        "<b>┏━━〔 👥 𝗚𝗥𝗢𝗨𝗣 𝗜𝗡𝗙𝗢 〕━━┓</b>\n"
-        f"• <b>Title:</b> <code>{html.escape(chat.title or 'Group')}</code>\n"
-        f"• <b>ID:</b> <code>{chat.id}</code>\n"
-        f"• <b>Username:</b> {f'@{chat.username}' if chat.username else 'Private'}\n"
-        f"• <b>Members:</b> <code>{members:,}</code>\n"
-        f"• <b>DB Status:</b> <code>{state}</code>\n"
-        f"• <b>Bot Delete / Ban Rights:</b> <code>{can_del}</code> / <code>{can_ban}</code>\n"
-        "<b>┗━━━━━━━━━━━━━━━━━━┛</b>",
+        "<b>👥 Group Info</b>\n\n"
+        f"<blockquote>• <b>Title:</b> <code>{html.escape(chat.title or 'Group')}</code>\n"
+        f"• <b>ID:</b> <code>{chat.id}</code> · <b>Username:</b> {f'@{chat.username}' if chat.username else 'Private'}\n"
+        f"• <b>Members:</b> <code>{members:,}</code> · <b>DB Status:</b> <code>{state}</code>\n"
+        f"• <b>Bot Delete / Ban Rights:</b> <code>{can_del}</code> / <code>{can_ban}</code></blockquote>",
         parse_mode=enums.ParseMode.HTML,
     )
 
@@ -809,41 +802,39 @@ async def purge_command(client: Client, message: Message):
     type_label = getattr(target_type, "name", str(target_type))
     window_label = "Full Range" if preview["exact"] else f"Latest {preview['checked_span']:,} IDs"
     lines = [
-        "<b>┏━━〔 ⚠️ 𝗖𝗢𝗡𝗙𝗜𝗥𝗠 𝗦𝗔𝗙𝗘 𝗣𝗨𝗥𝗚𝗘 〕━━┓</b>",
-        f"• <b>Target:</b> {html.escape(label)} (<code>{target_chat_id}</code>)",
+        "<b>⚠️ Confirm Safe Purge</b>\n",
+        f"<blockquote>• <b>Target:</b> {html.escape(label)} (<code>{target_chat_id}</code>)",
         f"• <b>Chat Type:</b> <code>{html.escape(type_label)}</code>"
         + (f" · <b>Members:</b> <code>{members_cnt:,}</code>" if members_cnt is not None else ""),
-        f"• <b>Bot Delete Rights:</b> <code>{'✅ Yes' if target_type != enums.ChatType.PRIVATE else 'PM Owner'}</code>",
+        f"• <b>Delete Rights:</b> <code>{'Yes' if target_type != enums.ChatType.PRIVATE else 'PM Owner'}</code>",
         f"• <b>ID Range:</b> <code>{start_id:,}</code> → <code>{end_id:,}</code> (<code>{preview['total_span']:,}</code> IDs)",
     ]
     if target_type in (enums.ChatType.GROUP, enums.ChatType.SUPERGROUP):
         lines.append(f"• <b>Protected Admins:</b> <code>{len(admin_ids):,}</code>")
     lines.extend([
-        "",
-        f"<b>📊 Live Data ({window_label}):</b>",
-        f"• <b>Existing Messages:</b> <code>{preview['found']:,}</code>",
-        f"• <b>Protected (Admin/Pinned):</b> <code>{preview['protected']:,}</code>",
+        f"</blockquote>\n\n<blockquote><b>📊 Live Scan ({window_label})</b>",
+        f"• <b>Found:</b> <code>{preview['found']:,}</code> · <b>Protected:</b> <code>{preview['protected']:,}</code>",
         f"• <b>Deletable (Safe Mode):</b> <code>{preview['deletable']:,}</code>",
     ])
     if preview["older_48h"]:
-        lines.append(f"• <b>Locked (&gt;48h Telegram Limit):</b> <code>{preview['older_48h']:,}</code>")
-    lines.append("<b>┗━━━━━━━━━━━━━━━━━━┛</b>")
-    lines.append(f"<i>Tap a button below to scan &amp; delete across <code>{start_id:,}</code> → <code>{end_id:,}</code>.</i>")
+        lines.append(f"• <b>Locked (&gt;48h Limit):</b> <code>{preview['older_48h']:,}</code>")
+    lines.append("</blockquote>\n")
+    lines.append(f"<i>Select a mode below to scan <code>{start_id:,}</code> → <code>{end_id:,}</code>:</i>")
 
     if target_type == enums.ChatType.PRIVATE:
-        safe_btn = "🛡 Confirm Safe Purge (Keep Admin Texts)"
+        safe_btn = "🛡 Safe Purge (Keep Admin Texts)"
         all_btn = "💥 Purge All PM (48h Limit)"
     elif target_type == enums.ChatType.CHANNEL:
-        safe_btn = "🛡 Confirm Safe Purge (Keep Pinned)"
+        safe_btn = "🛡 Safe Purge (Keep Pinned)"
         all_btn = "💥 Purge All Channel Posts"
     else:
-        safe_btn = "🛡 Confirm Safe Purge (Skip Admins)"
+        safe_btn = "🛡 Safe Purge (Skip Admins)"
         all_btn = "💥 Purge All Msgs (Incl. Admins)"
 
     btn = InlineKeyboardMarkup([
         [InlineKeyboardButton(safe_btn, callback_data=f"purge#safe#{token}")],
         [InlineKeyboardButton(all_btn, callback_data=f"purge#all#{token}")],
-        [InlineKeyboardButton("❌ Cancel", callback_data=f"purge#cancel#{token}")],
+        [InlineKeyboardButton("✕ Cancel", callback_data=f"purge#cancel#{token}")],
     ])
     await status_msg.edit_text("\n".join(lines), parse_mode=enums.ParseMode.HTML, reply_markup=btn)
 
@@ -906,9 +897,9 @@ async def purge_callback(client: Client, query):
     try:
         await query.answer("Starting purge...")
         await query.message.edit_text(
-            f"🧹 <b>Starting {'🛡 Safe Purge' if safe_mode else '💥 Full Purge'}...</b>\n"
-            f"• <b>Target:</b> {html.escape(job['label'])} (<code>{job['target_chat_id']}</code>)\n"
-            f"• <b>Range:</b> <code>{job['start_id']:,}</code> → <code>{job['end_id']:,}</code>",
+            f"<b>⏳ Starting {'🛡 Safe Purge' if safe_mode else '💥 Full Purge'}...</b>\n\n"
+            f"<blockquote>• <b>Target:</b> {html.escape(job['label'])} (<code>{job['target_chat_id']}</code>)\n"
+            f"• <b>Range:</b> <code>{job['start_id']:,}</code> → <code>{job['end_id']:,}</code></blockquote>",
             parse_mode=enums.ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Stop Purge", callback_data=f"purge#stop#{job['target_chat_id']}")]]),
         )

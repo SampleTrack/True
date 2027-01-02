@@ -20,6 +20,11 @@ _INDEX_LOCK = asyncio.Lock()
 _INDEX_CANCEL = False
 PENDING_SUBMISSIONS = TTLCache(maxsize=500, ttl=86400)
 
+
+def is_indexing_active() -> bool:
+    """Return True while a batch /index job holds _INDEX_LOCK."""
+    return _INDEX_LOCK.locked()
+
 _TG_POST_LINK_RE = re.compile(
     r"https?://(?:t\.me|telegram\.me|telegram\.dog)/(?:(c)/(\d+)|([a-zA-Z0-9_]{4,}))/(\d+)",
     re.IGNORECASE,

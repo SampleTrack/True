@@ -56,7 +56,7 @@ _BYPASS_COMMANDS = [
     "ban", "tban", "unban", "mute", "tmute", "unmute",
     "pin", "unpin", "inkick", "dkick", "instatus", "ginfo",
     "disable", "enable", "invite", "leave", "users", "chats",
-    "channel", "logs", "delete",
+    "channel", "logs", "delete", "deleteall",
     "broadcast", "pinbroadcast", "grp_broadcast", "pin_grp_broadcast",
     "addpromo", "listpromo", "delpromo",
 ]

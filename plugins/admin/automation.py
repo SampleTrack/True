@@ -182,6 +182,8 @@ async def _notify_worker(client: Client):
                 except FloodWait as e:
                     await asyncio.sleep(e.value)
                 except (UserIsBlocked, PeerIdInvalid):
+                    if isinstance(chat_id, int) and chat_id > 0:
+                        await db.mark_users_blocked([chat_id], blocked=True)
                     continue
                 except Exception:
                     continue

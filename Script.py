@@ -45,7 +45,8 @@ Hey {0}, here is how to find media fast:
 
 <blockquote><b>📥 Indexing &amp; Cleanup</b>
 • <code>/index</code> — Index channel posts (with media checks)
-• <code>/delete</code> — Delete replied file from DB</blockquote>
+• <code>/delete</code> — Delete replied file from DB
+• <code>/deleteall</code> — Safe multi-step wipe of all indexed media</blockquote>
 
 <blockquote><b>👥 Group &amp; Channel Suite</b>
 • <code>/purge [chat_id]</code> — Unified safe purge (PM, Groups, Channels; skips admin &amp; pinned)
@@ -57,8 +58,8 @@ Hey {0}, here is how to find media fast:
 • <code>/disable</code> · <code>/enable</code> — Disable or re-enable group</blockquote>
 
 <blockquote><b>📢 Broadcast &amp; Promos</b>
-• <code>/broadcast</code> · <code>/pinbroadcast</code> — User broadcast
-• <code>/grp_broadcast</code> · <code>/pin_grp_broadcast</code> — Group broadcast
+• <code>/broadcast</code> · <code>/pinbroadcast</code> — Live user broadcast (modes, recovery &amp; ETA)
+• <code>/grp_broadcast</code> · <code>/pin_grp_broadcast</code> — Live group broadcast
 • <code>/addpromo</code> · <code>/listpromo</code> · <code>/delpromo</code> — Custom promos
 • <code>/users</code> · <code>/channel</code> — Export users / indexed channels</blockquote>"""
 

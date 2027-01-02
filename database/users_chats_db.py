@@ -116,7 +116,7 @@ class Database:
         await self.col.update_one(
             {"id": uid},
             {
-                "$set": {"last_active": now},
+                "$set": {"last_active": now, "is_blocked": False},
                 "$setOnInsert": {
                     "id": uid,
                     "name": name,
@@ -176,6 +176,7 @@ class Database:
                     'id': uid,
                     'name': name,
                     'ban_status': {'is_banned': False, 'ban_reason': ''},
+                    'is_blocked': False,
                     'timestamp': now,
                     'last_active': now,
                 }
@@ -207,6 +208,49 @@ class Database:
 
     async def get_all_users(self):
         return self.col.find({})
+
+    async def mark_user_unblocked(self, id: int):
+        """Clear is_blocked flag when a returning user starts or messages the bot."""
+        await self.col.update_one(
+            {'id': int(id), 'is_blocked': True},
+            {'$set': {'is_blocked': False}, '$unset': {'last_blocked_at': ''}},
+        )
+
+    async def mark_users_blocked(self, user_ids, blocked: bool = True):
+        """Bulk-update blocked status for a batch of user IDs (keeps docs in DB)."""
+        ids = [int(uid) for uid in user_ids if isinstance(uid, int)]
+        if not ids:
+            return
+        if blocked:
+            update = {'$set': {'is_blocked': True, 'last_blocked_at': ist_now()}}
+        else:
+            update = {'$set': {'is_blocked': False}, '$unset': {'last_blocked_at': ''}}
+        await self.col.update_many({'id': {'$in': ids}}, update)
+
+    async def delete_users_bulk(self, user_ids):
+        """Bulk-remove permanently deactivated user accounts."""
+        ids = [int(uid) for uid in user_ids if isinstance(uid, int)]
+        if not ids:
+            return 0
+        res = await self.col.delete_many({'id': {'$in': ids}})
+        return res.deleted_count
+
+    async def get_broadcast_user_counts(self):
+        """Return (total_users, active_users, blocked_users) accurately."""
+        total = await self.col.count_documents({})
+        blocked = await self.col.count_documents({'is_blocked': True})
+        active = max(0, total - blocked)
+        return total, active, blocked
+
+    async def get_users_for_broadcast(self, mode: str = "all"):
+        """Return projected cursor of target user IDs filtered by broadcast mode."""
+        if mode == "active":
+            query = {'is_blocked': {'$ne': True}}
+        elif mode == "blocked":
+            query = {'is_blocked': True}
+        else:
+            query = {}
+        return self.col.find(query, {'_id': 0, 'id': 1, 'is_blocked': 1})
 
     async def get_banned(self):
         users = self.col.find({'ban_status.is_banned': True}, {'id': 1})
@@ -280,6 +324,10 @@ class Database:
 
     async def get_all_chats(self):
         return self.grp.find({})
+
+    async def get_chats_for_broadcast(self):
+        """Return projected cursor of group IDs for fast broadcasts."""
+        return self.grp.find({}, {'_id': 0, 'id': 1, 'chat_status': 1})
 
     async def get_db_stats(self):
         stats = await self.db.command("dbstats")
@@ -356,7 +404,7 @@ class Database:
         groups = []
         if user_limit > 0:
             users = await self.col.aggregate([
-                {'$match': {'ban_status.is_banned': {'$ne': True}, 'id': {'$type': 'number'}}},
+                {'$match': {'ban_status.is_banned': {'$ne': True}, 'is_blocked': {'$ne': True}, 'id': {'$type': 'number'}}},
                 {'$sample': {'size': int(user_limit)}},
                 {'$project': {'_id': 0, 'id': 1, 'name': 1}},
             ]).to_list(length=int(user_limit))

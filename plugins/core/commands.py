@@ -5,6 +5,7 @@ import logging
 import os
 import random
 import re
+import secrets
 import time
 import uuid
 
@@ -19,8 +20,10 @@ from database.ia_filterdb import (
     delete_file_by_id,
     get_file_details,
     get_recent_files,
+    get_total_files_size,
     invalidate_media_cache,
     unpack_new_file_id,
+    wipe_all_media,
 )
 from database.users_chats_db import db
 from info import (
@@ -28,6 +31,8 @@ from info import (
     AUTH_CHANNEL,
     BOT_VERSION,
     CHANNELS,
+    COLLECTION_NAME,
+    DATABASE_NAME,
     FILE_CHANNEL,
     HOW_TO_VERIFY,
     IS_VERIFY,
@@ -36,6 +41,7 @@ from info import (
     PROTECT_CONTENT,
     UPDATE_CHANNEL,
 )
+from plugins.media.indexing import is_indexing_active
 from utils import (
     STATS_CACHE,
     TTLCache,
@@ -66,6 +72,8 @@ from utils import (
 logger = logging.getLogger(__name__)
 
 PENDING_REQUESTS = TTLCache(maxsize=500, ttl=7 * 86400)
+PENDING_DELETE_ALL = TTLCache(maxsize=20, ttl=60)
+_DELETE_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 async def _send_home_reply(message, caption, reply_markup):
@@ -314,6 +322,8 @@ async def start(client, message):
 
     if not await db.is_user_exist(message.from_user.id):
         await add_new_user(client, message.from_user)
+    else:
+        await db.mark_user_unblocked(message.from_user.id)
 
     if len(message.command) != 2:
         caption, reply_markup = build_home_screen(message.from_user)
@@ -655,6 +665,184 @@ async def delete(bot, message):
         invalidate_media_cache()
         return await msg.edit('✅ File deleted from database.')
     await msg.edit('File not found in database.')
+
+
+_DELETE_ALL_LOCK = asyncio.Lock()
+
+
+@Client.on_message(filters.command("deleteall") & filters.user(ADMINS))
+async def deleteall_cmd(bot, message):
+    if message.chat.type != enums.ChatType.PRIVATE:
+        return await message.reply_text("⚠️ For safety, <code>/deleteall</code> can only be used in bot PM.", parse_mode=enums.ParseMode.HTML)
+
+    uid = message.from_user.id if message.from_user else 0
+    if is_indexing_active():
+        return await message.reply_text(
+            "⚠️ <b>Indexing Active</b> — Cancel running <code>/index</code> job before wiping media.",
+            parse_mode=enums.ParseMode.HTML,
+        )
+    if _DELETE_ALL_LOCK.locked():
+        return await message.reply_text("⏳ A media index wipe is already running. Please wait.", parse_mode=enums.ParseMode.HTML)
+
+    # Step 3: Execute wipe when confirmation code is supplied
+    if len(message.command) >= 2:
+        entered = message.command[1].strip().upper()
+        pending = PENDING_DELETE_ALL.get(uid)
+        if not pending or pending.get("stage") != "code":
+            return await message.reply_text(
+                "❌ <b>No active delete confirmation</b> (or the 60s window expired).\nRun <code>/deleteall</code> again to start a fresh request.",
+                parse_mode=enums.ParseMode.HTML,
+                quote=True,
+            )
+        if not secrets.compare_digest(entered, pending["code"]):
+            return await message.reply_text(
+                "❌ <b>Incorrect confirmation code.</b> Nothing was deleted.",
+                parse_mode=enums.ParseMode.HTML,
+                quote=True,
+            )
+        if _DELETE_ALL_LOCK.locked():
+            return await message.reply_text("⏳ A media index wipe is already running.", parse_mode=enums.ParseMode.HTML)
+
+        PENDING_DELETE_ALL.pop(uid, None)
+        async with _DELETE_ALL_LOCK:
+            if is_indexing_active():
+                return await message.reply_text(
+                    "⚠️ <b>Aborted</b> — Batch <code>/index</code> started; nothing was deleted.",
+                    parse_mode=enums.ParseMode.HTML,
+                )
+            try:
+                await bot.edit_message_text(
+                    pending["chat_id"],
+                    pending["msg_id"],
+                    "⏳ <b>Confirmation accepted — wiping media collection...</b>",
+                    parse_mode=enums.ParseMode.HTML,
+                )
+            except Exception:
+                pass
+            sts = await message.reply_text("⏳ Dropping media collection and rebuilding search indexes...", quote=True)
+            t0 = time.monotonic()
+            try:
+                deleted_cnt = await wipe_all_media()
+            except Exception as e:
+                logger.exception("Failed wiping all media")
+                return await sts.edit_text(f"❌ Wipe failed: <code>{html.escape(str(e))}</code>", parse_mode=enums.ParseMode.HTML)
+            elapsed = time.monotonic() - t0
+            safe_db = html.escape(DATABASE_NAME)
+            safe_col = html.escape(COLLECTION_NAME)
+            await sts.edit_text(
+                "🗑 <b>Media Index Wiped</b>\n\n"
+                f"<blockquote>• <b>Target:</b> <code>{safe_db}.{safe_col}</code>\n"
+                f"• <b>Deleted Files:</b> <code>{deleted_cnt:,}</code>\n"
+                f"• <b>Search Indexes:</b> <code>Rebuilt</code> · <b>Time:</b> <code>{elapsed:.2f}s</code>\n"
+                "• <b>Preserved:</b> Users, Groups &amp; Bot Settings</blockquote>",
+                parse_mode=enums.ParseMode.HTML,
+            )
+            if LOG_CHANNEL:
+                try:
+                    await bot.send_message(
+                        chat_id=LOG_CHANNEL,
+                        text=(
+                            "🚨 <b>#MediaIndexWiped</b>\n\n"
+                            f"<blockquote>• <b>Admin:</b> {message.from_user.mention} (<code>{uid}</code>)\n"
+                            f"• <b>Bot:</b> @{temp.U_NAME}\n"
+                            f"• <b>Target:</b> <code>{safe_db}.{safe_col}</code>\n"
+                            f"• <b>Deleted:</b> <code>{deleted_cnt:,}</code> files in <code>{elapsed:.2f}s</code></blockquote>"
+                        ),
+                        parse_mode=enums.ParseMode.HTML,
+                    )
+                except Exception:
+                    pass
+        return
+
+    # Step 1: Warning Card
+    files_count, files_size = await asyncio.gather(
+        Media.collection.count_documents({}),
+        get_total_files_size(),
+    )
+    safe_db = html.escape(DATABASE_NAME)
+    safe_col = html.escape(COLLECTION_NAME)
+    if files_count == 0:
+        return await message.reply_text(
+            f"📭 Media index (<code>{safe_db}.{safe_col}</code>) is already empty (<code>0</code> files).",
+            parse_mode=enums.ParseMode.HTML,
+        )
+
+    nonce = uuid.uuid4().hex[:8]
+    size_str = get_size(files_size)
+    btn = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("✕ Cancel (Safe)", callback_data=f"delall#cancel#{nonce}"),
+            InlineKeyboardButton("⚠️ Continue ›", callback_data=f"delall#step2#{nonce}"),
+        ]
+    ])
+    warn_msg = await message.reply_text(
+        "⚠️ <b>DANGER ZONE · Delete All Media</b>\n\n"
+        f"<blockquote>• <b>Bot:</b> @{temp.U_NAME}\n"
+        f"• <b>Database:</b> <code>{safe_db}.{safe_col}</code>\n"
+        f"• <b>Files to Wipe:</b> <code>{files_count:,}</code> (<code>{size_str}</code>)\n"
+        "• <b>Protected:</b> Users, Groups &amp; Settings stay untouched</blockquote>\n\n"
+        "<i>This action is permanent and irreversible. Tap Continue within <b>60s</b> to generate a one-time confirmation code.</i>",
+        parse_mode=enums.ParseMode.HTML,
+        reply_markup=btn,
+        quote=True,
+    )
+    PENDING_DELETE_ALL[uid] = {
+        "stage": "warn",
+        "nonce": nonce,
+        "code": "",
+        "chat_id": message.chat.id,
+        "msg_id": warn_msg.id,
+        "count": files_count,
+        "size_str": size_str,
+    }
+
+
+@Client.on_callback_query(filters.regex(r"^delall#") & filters.user(ADMINS))
+async def deleteall_callback(bot, query):
+    parts = query.data.split("#", 2)
+    if len(parts) != 3:
+        return await query.answer()
+    _, action, nonce = parts
+    uid = query.from_user.id if query.from_user else 0
+    pending = PENDING_DELETE_ALL.get(uid)
+
+    if action == "cancel":
+        if pending and pending.get("nonce") == nonce:
+            PENDING_DELETE_ALL.pop(uid, None)
+        try:
+            await query.message.edit_text("✅ <b>Cancelled Safely</b> — All indexed media remained untouched.", parse_mode=enums.ParseMode.HTML)
+        except Exception:
+            pass
+        return await query.answer("Cancelled safely.")
+
+    if not pending or pending.get("nonce") != nonce or pending.get("msg_id") != query.message.id or pending.get("stage") != "warn":
+        try:
+            await query.message.edit_text("⏱ <b>Confirmation Expired</b> — No indexed files were deleted.", parse_mode=enums.ParseMode.HTML)
+        except Exception:
+            pass
+        return await query.answer("Confirmation expired (60s). Run /deleteall again.", show_alert=True)
+
+    if is_indexing_active():
+        return await query.answer("Indexing is active — cancel /index first.", show_alert=True)
+
+    code = "WIPE-" + "".join(random.choices(_DELETE_CODE_CHARS, k=6))
+    PENDING_DELETE_ALL[uid] = {
+        **pending,
+        "stage": "code",
+        "code": code,
+    }
+    safe_db = html.escape(DATABASE_NAME)
+    safe_col = html.escape(COLLECTION_NAME)
+    await query.message.edit_text(
+        "🔐 <b>Final Wipe Confirmation Required</b>\n\n"
+        f"<blockquote>• <b>Target:</b> @{temp.U_NAME} · <code>{safe_db}.{safe_col}</code>\n"
+        f"• <b>Wiping:</b> <code>{pending['count']:,}</code> files (<code>{pending['size_str']}</code>)</blockquote>\n\n"
+        "Tap to copy and send this exact command within <b>60 seconds</b>:\n"
+        f"<code>/deleteall {code}</code>",
+        parse_mode=enums.ParseMode.HTML,
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✕ Abort Wipe", callback_data=f"delall#cancel#{nonce}")]]),
+    )
+    await query.answer("Send the code command within 60s to wipe.")
 
 
 @Client.on_message(

@@ -1,6 +1,6 @@
-# 🎬 True (v6.7.0) — Telegram File Search Bot
+# 🎬 True (v6.8.0) — Telegram File Search Bot
 
-A high-speed Telegram bot that indexes media files from channels and delivers them on demand — with multi-stage ranked search, Option B tag-first buttons, collapsible Quality/Language filters, strict Article inline cards, conversion-first force-subscribe, restart-safe verification tokens, 4-tab live `/settings`, automated promotions, unified group/channel moderation, PM auto-clean, and safe-mode chat purging.
+A high-speed Telegram bot that indexes media files from channels and delivers them on demand — with multi-stage ranked search, Option B tag-first buttons, collapsible Quality/Language filters, strict Article inline cards, conversion-first force-subscribe, restart-safe verification tokens, 4-tab live `/settings`, automated promotions, advanced mode-based `/broadcast`, multi-step safe `/deleteall`, unified group/channel moderation, PM auto-clean, and safe-mode chat purging.
 
 ---
 
@@ -9,6 +9,8 @@ A high-speed Telegram bot that indexes media files from channels and delivers th
 - 🔍 **Multi-stage ranked search** — noise-word stripping, glued token splitting (`kgf2` → `kgf 2`), `AND` `$text` + `textScore`, weighted title/year/quality/language re-ranking, unordered lookahead, relaxed core fallback, and zero-network local fuzzy spell-check (no extra Atlas indexes)
 - 🎞 **Option B tag-first buttons & filter bar** — keeps `[Size · Quality · Lang]` visible before titles on mobile alongside collapsible Quality (`480p`, `720p`, `1080p`, `4K`) & Language filters and `✕ Close`
 - 🪪 **Strict Article inline mode (`Option A`)** — returns clean metadata cards linking straight through Force-Sub and `FILE_CHANNEL` without exposing raw cached files or `DOCUMENT_INVALID` errors
+- 📢 **Advanced `/broadcast` & `/pinbroadcast`** — interactive pre-flight mode picker (`Active Only`, `Full Retry (All)`, `Blocked Only`), bulk `is_blocked` tracking & recovery detection, deactivated-account cleanup, live progress bar, send speed (`msg/s`), and ETA
+- 🗑 **Safe `/deleteall` index wipe** — 3-step PM-only safeguard (`Warning Card` → `Continue` → time-limited `WIPE-XXXXXX` code), blocks wipes during `/index`, drops & recreates `Telegram_files` indexes in `< 1s`, preserves users/groups/settings, and logs audit events
 - 📁 **Admin-only indexing (`/index` & PM)** — accepts valid `document`, `video`, and `audio` media from channels or admins; rejects non-media (`.zip`, `.pdf`, images, text, `.apk`), corrupt, and duplicates
 - 🧹 **PM auto-clean guard (non-admin)** — instant-deletes any media sent by normal users in bot PM, keeps `/start` permanent, and auto-deletes all other PM commands/searches/text after the timer (plus `/request` titles routed to `LOG_CHANNEL`)
 - 👥 **Unified Group & Channel Suite** — all moderation, lifecycle, info, and purge commands consolidated into `plugins/group/manager.py`
@@ -25,20 +27,20 @@ A high-speed Telegram bot that indexes media files from channels and delivers th
 
 ```text
 ├── bot.py                   # Entry point, web server, startup analytics & daily reports
-├── info.py                  # Env configuration & centralized BOT_VERSION ("6.7.0")
+├── info.py                  # Env configuration & centralized BOT_VERSION ("6.8.0")
 ├── Script.py                # Native Telegram HTML blockquote UI/UX templates
 ├── utils.py                 # TTLCache, query parser, tag-first UI builders, delivery guardrail, PM auto-clean & settings
 ├── requirements.txt         # Lean Python 3.13 / Render-safe dependencies
 ├── database/
 │   ├── __init__.py
-│   ├── ia_filterdb.py       # Motor media collection, ranked search & fuzzy spell-check
-│   └── users_chats_db.py    # Users, groups, bot_settings, promo texts & search analytics
+│   ├── ia_filterdb.py       # Motor media collection, ranked search, fuzzy spell-check & instant wipe_all_media()
+│   └── users_chats_db.py    # Users (with is_blocked state), groups, bot_settings, promo texts & search analytics
 └── plugins/
     ├── __init__.py          # aiohttp web_server bootstrap
     ├── route.py             # / and /health JSON endpoint
     ├── core/
     │   ├── banned.py        # Banned users & disabled group guards
-    │   ├── commands.py      # /start (preserved), user commands (PM auto-clean), admin tools & unhandled cmd guard
+    │   ├── commands.py      # /start (preserved), user commands, safe /deleteall, admin tools & unhandled cmd guard
     │   └── inline.py        # Strict Article inline search (Option A) routing via Force-Sub & FILE_CHANNEL
     ├── filters/
     │   ├── gm_filter.py     # Group auto-filter, spam guard, Force-Sub recovery & hub callbacks
@@ -49,7 +51,7 @@ A high-speed Telegram bot that indexes media files from channels and delivers th
     │   └── indexing.py      # Auto-index, /index, admin-only PM media/link indexing & instant-delete non-admin PM media
     └── admin/
         ├── automation.py    # 4-tab live /settings panel, auto-promo & new-file notifications
-        └── broadcast.py     # Concurrent user/group broadcasts (prunes deleted accounts)
+        └── broadcast.py     # Mode-based user/group broadcasts with live progress, ETA, recovery & bulk cleanup
 ```
 
 ---
@@ -157,12 +159,13 @@ python bot.py
 | `/inkick` / `/dkick` / `/instatus` | Kick inactive/deleted accounts & inspect member statuses |
 | `/ginfo` | Show group info card & bot admin permissions |
 | `/addpromo` / `/listpromo` / `/delpromo` | Manage custom group promo texts |
-| `/broadcast` / `/pinbroadcast` | Concurrent user broadcast (prunes deleted accounts) |
-| `/grp_broadcast` / `/pin_grp_broadcast` | Concurrent group broadcast |
+| `/broadcast` / `/pinbroadcast` | Interactive user broadcast (`Active Only`, `Full Retry`, `Blocked Only`) with live progress & recovery tracking |
+| `/grp_broadcast` / `/pin_grp_broadcast` | Concurrent group broadcast with live progress, speed & ETA |
 | `/disable` / `/enable` | Disable or re-enable a group |
 | `/invite` / `/leave` / `/chats` | Group invite, leave & list controls |
 | `/users` / `/channel` | Export database users / show indexed channels |
 | `/delete` | Delete replied file from DB |
+| `/deleteall` | Safe 3-step PM-only wipe of all indexed media (code confirmation + index rebuild) |
 | `/logs` | Download the bot log file |
 
 ---
@@ -181,6 +184,7 @@ python bot.py
 
 ## 📜 Changelog
 
+- **v6.8.0** — Upgraded `/broadcast` & `/pinbroadcast` with pre-flight target modes (`Active Only`, `Full Retry`, `Blocked Only`), bulk `is_blocked` / recovery tracking, bulk deactivated pruning, progress bar, speed & ETA; upgraded `/grp_broadcast` live stats; and added multi-step PM-only Safe `/deleteall` (`Warning` → `Continue` → 60s `WIPE-XXXXXX` code, instant index-preserving drop, `/index` lock protection & `LOG_CHANNEL` audit log).
 - **v6.7.0** — Restricted file & channel-link indexing strictly to `ADMINS`, removed non-admin `LOG_CHANNEL` submissions, added instant deletion for non-admin PM media, preserved `/start` permanently, and enabled PM auto-clean across all other non-admin commands, searches, follow-up cards, and stray text.
 - **v6.6.1** — Synced `README.md` version header & feature docs, added complete `Changelog` history, and enforced mandatory `README.md` updates on every release in `AGENTS.md` and release workflow.
 - **v6.6.0** — Complete UI & UX overhaul: Option B tag-first search/recent buttons, Option B `/start` banner photo with native HTML `<blockquote>` cards, Option A strict `Article` inline search (`FILE_CHANNEL`-only), live `Claim Access` & `?start=subscribe` Force-Sub funnel, 4-tab `/settings` console (`Search`, `Delivery`, `Access`, `System`), and command button parity.

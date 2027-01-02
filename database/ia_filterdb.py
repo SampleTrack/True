@@ -13,6 +13,7 @@ from utils import (
     FILES_SIZE_CACHE,
     LANG_REGEX,
     QUALITY_REGEX,
+    SPELL_CACHE,
     STATS_CACHE,
     TTLCache,
     get_bot_setting,
@@ -111,6 +112,7 @@ def invalidate_media_cache():
     FILES_SIZE_CACHE.clear()
     STATS_CACHE.clear()
     TITLE_CACHE.clear()
+    SPELL_CACHE.clear()
 
 
 def is_valid_media_record(file_name: str, file_size, file_type) -> bool:
@@ -197,6 +199,19 @@ async def delete_file_by_id(file_id: str) -> bool:
         invalidate_media_cache()
         return True
     return False
+
+
+async def wipe_all_media() -> int:
+    """Instantly drop all indexed media documents, recreate minimal indexes, and clear caches."""
+    before_count = await Media.collection.count_documents({})
+    try:
+        await Media.collection.drop()
+    except OperationFailure as e:
+        if getattr(e, 'code', None) != 26:
+            raise
+    await Media.ensure_indexes()
+    invalidate_media_cache()
+    return int(before_count)
 
 
 def _rank_results(files, parsed: dict, quality: str = None, lang: str = None):

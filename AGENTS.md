@@ -4,7 +4,7 @@
 - **Patch (`6.0.1`, `6.0.2`, ...):** Use for bug fixes, speed optimizations, or adding a single small function/tweak.
 - **Minor (`6.1.0`, `6.2.0`, ...):** Use for major updates or new feature sets (reset patch back to `0`).
 - **Major (`7.0.0`, ...):** Only for full architecture rewrites or breaking changes.
-- Keep normal updates on the active release branch (`v6.0`), keep version displays synced across `info.py`, `Script.py`, `utils.py`, `plugins/core/commands.py`, and `plugins/route.py` (centralize `BOT_VERSION` in `info.py` when convenient), tag each release (`v6.0.1`, `v6.1.0`), and push commits + tags.
+- Keep normal updates on the active release branch (`v6.0`), keep version displays synced across `info.py`, `Script.py`, `utils.py`, `plugins/core/commands.py`, `plugins/route.py`, and `README.md` (centralize `BOT_VERSION` in `info.py` when convenient), always record every release in `README.md` (`## 📜 Changelog`), tag each release (`v6.0.1`, `v6.1.0`), and push commits + tags.
 
 ## File Delivery Rule (Strict)
 - **NEVER send indexed media files directly into bot PM at any cost.**

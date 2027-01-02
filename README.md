@@ -1,21 +1,22 @@
-# 🎬 True (v6.5.1) — Telegram File Search Bot
+# 🎬 True (v6.6.1) — Telegram File Search Bot
 
-A high-speed Telegram bot that indexes media files from channels and delivers them on demand — with multi-stage ranked search, collapsible Quality/Language filters, instant inline results, force-subscribe, restart-safe verification tokens, automated promotions, unified group/channel moderation, and safe-mode chat purging.
+A high-speed Telegram bot that indexes media files from channels and delivers them on demand — with multi-stage ranked search, Option B tag-first buttons, collapsible Quality/Language filters, strict Article inline cards, conversion-first force-subscribe, restart-safe verification tokens, 4-tab live `/settings`, automated promotions, unified group/channel moderation, and safe-mode chat purging.
 
 ---
 
 ## ✨ Features
 
 - 🔍 **Multi-stage ranked search** — noise-word stripping, glued token splitting (`kgf2` → `kgf 2`), `AND` `$text` + `textScore`, weighted title/year/quality/language re-ranking, unordered lookahead, relaxed core fallback, and zero-network local fuzzy spell-check (no extra Atlas indexes)
-- 🎞 **Collapsible filter bar** — filter group & PM results by Quality (`480p`, `720p`, `1080p`, `4K`) or Language (`Hindi`, `English`, `Tamil`, `Telugu`, `Malayalam`, `Kannada`, `Marathi`, `Dual`)
+- 🎞 **Option B tag-first buttons & filter bar** — keeps `[Size · Quality · Lang]` visible before titles on mobile alongside collapsible Quality (`480p`, `720p`, `1080p`, `4K`) & Language filters and `✕ Close`
+- 🪪 **Strict Article inline mode (`Option A`)** — returns clean metadata cards linking straight through Force-Sub and `FILE_CHANNEL` without exposing raw cached files or `DOCUMENT_INVALID` errors
 - 📁 **Strict auto & manual indexing (`/index`)** — accepts valid `document`, `video`, and `audio` media; rejects non-media (`.zip`, `.pdf`, images, text, `.apk`), corrupt, and duplicates
 - 📩 **PM submission & `/request` workflows** — admins can index shared files/channel links directly; user file submissions & `/request` titles route to `LOG_CHANNEL` with approval/fulfillment buttons and PM notifications
 - 👥 **Unified Group & Channel Suite** — all moderation, lifecycle, info, and purge commands consolidated into `plugins/group/manager.py`
-- ⚙️ **Live CAPS `/settings` panel & `/admininfo`** — toggle features, intervals, maintenance mode, and inspect RAM, cache hit-rates, uptime, Atlas M0 disk usage, and deploy commit without restart
-- 🔐 **Force-subscribe & restart-safe verification** — cached invite link + 12-hour tokens persisted in MongoDB
+- ⚙️ **4-Tab live CAPS `/settings` panel & `/admininfo`** — categorized controls (`Search`, `Delivery`, `Access`, `System`), intervals, maintenance lock, and live RAM, cache hit-rates, uptime, Atlas disk & commit telemetry
+- 🔐 **Conversion-first force-sub & restart-safe verification** — cached invite links, live membership re-check on `Claim Access` & `?start=subscribe`, plus 12-hour verification tokens persisted in MongoDB
 - 🧹 **Single Unified `/purge` Command** — Day 1 → Now live-preview confirmation, Safe Mode (preserves admins/owners & pinned messages), FloodWait protection, and real error reporting across PM, Groups, and Channels
 - 📊 **Accurate `/stats`, `/recent`, `/top` & daily reports** sent to `LOG_CHANNEL` at 23:59 IST
-- ⏳ **`FILE_CHANNEL`-only delivery & auto-delete** — indexed files are never sent in bot PM (always routed via `FILE_CHANNEL` with countdown notice and **Why Auto-Delete?** alert popup)
+- ⏳ **`FILE_CHANNEL`-only delivery & auto-delete** — indexed files are never sent in bot PM (always routed via `FILE_CHANNEL` with countdown notice and `Auto-Delete Info` popup)
 - 🌐 **Aiohttp health server** (`/` and `/health`) — returns live version, repo, branch, commit, and uptime for Render
 
 ---
@@ -24,9 +25,9 @@ A high-speed Telegram bot that indexes media files from channels and delivers th
 
 ```text
 ├── bot.py                   # Entry point, web server, startup analytics & daily reports
-├── info.py                  # Env configuration & centralized BOT_VERSION ("6.5.1")
-├── Script.py                # Modern boxed HTML UI/UX templates
-├── utils.py                 # TTLCache, query parser, filters, delivery guardrail, analytics & settings
+├── info.py                  # Env configuration & centralized BOT_VERSION ("6.6.1")
+├── Script.py                # Native Telegram HTML blockquote UI/UX templates
+├── utils.py                 # TTLCache, query parser, tag-first UI builders, delivery guardrail, analytics & tabbed settings
 ├── requirements.txt         # Lean Python 3.13 / Render-safe dependencies
 ├── database/
 │   ├── __init__.py
@@ -38,16 +39,16 @@ A high-speed Telegram bot that indexes media files from channels and delivers th
     ├── core/
     │   ├── banned.py        # Banned users & disabled group guards
     │   ├── commands.py      # /start, /help, /about, /ping, /id, /recent, /top, /request, /stats, /admininfo, /ban, /unban, /users, /channel, /logs, /delete
-    │   └── inline.py        # Instant latest + ranked inline search with Article fallback
+    │   └── inline.py        # Strict Article inline search (Option A) routing via Force-Sub & FILE_CHANNEL
     ├── filters/
-    │   ├── gm_filter.py     # Group auto-filter, spam guard, filter bar & hub callbacks
+    │   ├── gm_filter.py     # Group auto-filter, spam guard, Force-Sub recovery & hub callbacks
     │   └── pm_filter.py     # PM filter, shared fmenu#/fset# filter callbacks & delinfo popup
     ├── group/
     │   └── manager.py       # All group/channel moderation & unified /purge safe-mode command
     ├── media/
     │   └── indexing.py      # Auto-index, /index, PM file/link submission & LOG_CHANNEL approval
     └── admin/
-        ├── automation.py    # Live /settings panel, auto-promo & new-file notifications
+        ├── automation.py    # 4-tab live /settings panel, auto-promo & new-file notifications
         └── broadcast.py     # Concurrent user/group broadcasts (prunes deleted accounts)
 ```
 
@@ -118,10 +119,10 @@ python bot.py
 | `PROTECT_CONTENT` | `False` | Prevent forwarding of sent files |
 | `USE_CAPTION_FILTER` | `False` | Also search inside file captions |
 | `AUTO_DELETE` | `False` | Auto-delete search results & delivered alerts |
-| `FILE_FORWARD` | _(link)_ | Fallback help link shown with file-ready alerts |
-| `SINGLE_BUTTON` | `True` | Show file name + size in one button |
+| `FILE_FORWARD` | _(link)_ | File channel button link shown with ready notices |
+| `SINGLE_BUTTON` | `True` | Show tag-first metadata + title in a single button |
 | `SPELL_CHECK_REPLY` | `True` | Local DB fuzzy spell-check suggestions when nothing found |
-| `PICS` | _(telegra.ph URLs)_ | Space-separated URLs for `/start` photo rotation |
+| `PICS` | _(telegra.ph URLs)_ | Space-separated URLs for `/start` banner photo rotation |
 | `UPDATE_CHANNEL` | _(link)_ | Update channel URL |
 | `SUPPORT_CHAT` | _(link)_ | Support group URL |
 
@@ -132,7 +133,7 @@ python bot.py
 ### User Commands
 | Command | Description |
 |---------|-------------|
-| `/start` | Start the bot (separate Admin Hub vs User Home) or open a file deep link |
+| `/start` | Start the bot (banner `/start` with Admin Hub vs User Home) or open a file deep link |
 | `/help` | Show search guide & commands |
 | `/about` | Show bot name, version & engine info |
 | `/ping` | Check latency, uptime & version |
@@ -145,7 +146,7 @@ python bot.py
 ### Admin, Group & Channel Commands
 | Command | Description |
 |---------|-------------|
-| `/settings` | Interactive CAPS bot settings, intervals & maintenance panel (PM) |
+| `/settings` | Interactive 4-tab CAPS bot settings panel (PM) |
 | `/stats` | Show total files, sizes, users, chats & MongoDB Atlas storage |
 | `/admininfo` | Show RAM RSS, Python version, uptime, cache hit-rates, disk & deploy info |
 | `/index` | Manually index historical channel posts with strict criteria checks |
@@ -175,6 +176,24 @@ python bot.py
 | Web server | [aiohttp](https://docs.aiohttp.org/) |
 | Timezone | [pytz](https://pythonhosted.org/pytz/) |
 | Hosting | [Render](https://render.com) |
+
+---
+
+## 📜 Changelog
+
+- **v6.6.1** — Synced `README.md` version header & feature docs, added complete `Changelog` history, and enforced mandatory `README.md` updates on every release in `AGENTS.md` and release workflow.
+- **v6.6.0** — Complete UI & UX overhaul: Option B tag-first search/recent buttons, Option B `/start` banner photo with native HTML `<blockquote>` cards, Option A strict `Article` inline search (`FILE_CHANNEL`-only), live `Claim Access` & `?start=subscribe` Force-Sub funnel, 4-tab `/settings` console (`Search`, `Delivery`, `Access`, `System`), and command button parity.
+- **v6.5.1** — Unified all purge actions into a single safe-mode `/purge` command (PM, Groups, Channels) with live confirm card, Day 1 → Now scan, admin/pinned protection, and verified deletion reporting.
+- **v6.5.0** — Rewrote purge suite (`/purge`, `/purgechat`, `/purgepm`, `/purgechannel`) and removed legacy `/cleangroup`, `/cleanpm`, `/dbclean`, `/noaudio`.
+- **v6.4.3** — Enforced strict `FILE_CHANNEL`-only delivery (blocked direct bot PM indexed media sends).
+- **v6.4.2** — Removed Save to PM / Saved Messages buttons and cleaned delivery alerts.
+- **v6.4.1** — Fixed `MEDIA_CAPTION_TOO_LONG` via `safe_edit_or_replace()` for photo-to-text transitions.
+- **v6.4.0** — Removed YouTube downloader & legacy code, consolidated group commands into `plugins/group/manager.py`, restructured plugins, added collapsible Quality/Language filters, `/recent`, `/top`, `/request`, and ranked search.
+- **v6.3.0** — Added media tools & updated group moderation suite.
+- **v6.2.0 – v6.2.3** — Added PM file/link share approval workflow in `LOG_CHANNEL` and refined document/video/audio indexing criteria.
+- **v6.1.0** — Added `/index` channel indexer and strict pre-save media filtering.
+- **v6.0.1** — Added repo/commit deploy info to `#Restarted` log & Admin Hub, plus centralized `BOT_VERSION`.
+- **v6.0.0** — Core architecture rewrite replacing uMongo with direct Motor, RAM `TTLCache`, fast `$text` ranked search, concurrency broadcasts, and live `/settings`.
 
 ---
 

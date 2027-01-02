@@ -38,6 +38,7 @@ from utils import (
     record_search_term,
     safe_delete,
     safe_edit_or_replace,
+    schedule_pm_reply_clean,
     temp,
 )
 
@@ -103,11 +104,12 @@ async def deliver_file(client, query, file_id, ident):
             try:
                 invite_link = await get_force_sub_link(client)
                 claim_pre = "checksubp" if is_protected else "checksub"
-                await query.message.reply_text(
+                lock_msg = await query.message.reply_text(
                     text=script.FORCE_SUB_TEXT,
                     reply_markup=build_force_sub_markup(invite_link, f"{claim_pre}#{file_id}"),
                     parse_mode=enums.ParseMode.HTML,
                 )
+                schedule_pm_reply_clean(query.message.chat, query.from_user.id, lock_msg)
                 return await query.answer("Join our updates channel first.")
             except Exception:
                 pass
@@ -136,7 +138,7 @@ async def deliver_file(client, query, file_id, ident):
                 parse_mode=enums.ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup([row]),
             )
-            if get_bot_setting('AUTO_DELETE', False):
+            if (query.from_user.id not in ADMINS) or get_bot_setting('AUTO_DELETE', False):
                 asyncio.create_task(safe_delete(verify_msg, _gm_delay()))
             return await query.answer("Verification required! Check PM.", show_alert=True)
         except (UserIsBlocked, PeerIdInvalid):
@@ -172,8 +174,12 @@ async def deliver_file(client, query, file_id, ident):
             await query.answer('Ready in channel!')
             if is_claim:
                 asyncio.create_task(safe_delete(query.message))
-            if get_bot_setting('AUTO_DELETE', False):
+            if query.from_user.id in ADMINS and get_bot_setting('AUTO_DELETE', False):
                 asyncio.create_task(safe_delete(info_msg, _gm_delay()))
+            elif get_bot_setting('AUTO_DELETE', False):
+                asyncio.create_task(safe_delete(info_msg, _gm_delay()))
+            else:
+                schedule_pm_reply_clean(query.message.chat, query.from_user.id, info_msg)
         except SlowmodeWait as e:
             if e.value <= 5:
                 await asyncio.sleep(e.value)
@@ -187,6 +193,8 @@ async def deliver_file(client, query, file_id, ident):
                     asyncio.create_task(safe_delete(query.message))
                 if get_bot_setting('AUTO_DELETE', False):
                     asyncio.create_task(safe_delete(info_msg, _gm_delay()))
+                else:
+                    schedule_pm_reply_clean(query.message.chat, query.from_user.id, info_msg)
             else:
                 await query.answer(url=file_send.link)
     except BadRequest as e:

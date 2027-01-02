@@ -37,6 +37,8 @@ from utils import (
     parse_search_query,
     record_search_term,
     safe_delete,
+    schedule_pm_auto_clean,
+    schedule_pm_reply_clean,
     temp,
 )
 
@@ -79,27 +81,32 @@ async def pm_filter_handler(client, message):
         return
     user_id = message.from_user.id
     if user_id in temp.BANNED_USERS:
+        schedule_pm_auto_clean(message, delay=5)
         return
     if not get_bot_setting('PM_FILTER_ON', PM_FILTER_ON) and user_id not in ADMINS:
+        schedule_pm_auto_clean(message, delay=5)
         return
     if is_maintenance_active(user_id):
-        return await message.reply_text("🛠️ <b>Bot is currently under maintenance.</b>\nPlease try again later.", parse_mode=enums.ParseMode.HTML)
+        rep = await message.reply_text("🛠️ <b>Bot is currently under maintenance.</b>\nPlease try again later.", parse_mode=enums.ParseMode.HTML)
+        schedule_pm_auto_clean(message, rep)
+        return
 
     asyncio.create_task(db.track_user_activity(user_id, message.from_user.first_name or "User"))
 
     text = message.text.strip()
     text_lower = text.lower()
     if len(text) < 3 or text_lower.startswith(("!", ".", ",")) or text_lower in IGNORE_TEXTS or len(text) > 300:
+        schedule_pm_auto_clean(message, delay=5)
         return
     if "http://" in text_lower or "https://" in text_lower or "t.me/" in text_lower or "telegram.me/" in text_lower:
+        schedule_pm_auto_clean(message, delay=5)
         return
 
     parsed = parse_search_query(text)
     if not parsed["query"]:
+        schedule_pm_auto_clean(message, delay=5)
         return
 
-    if get_bot_setting('AUTO_DELETE', False):
-        asyncio.create_task(safe_delete(message, _pm_delay()))
     await execute_pm_filter(client, message, parsed["query"])
 
 
@@ -114,6 +121,7 @@ async def execute_pm_filter(client, message, search, spoll_string=None):
     if not files:
         if not spoll_string and get_bot_setting('SPELL_CHECK_REPLY', True):
             return await pm_spell_check_handler(client, message)
+        schedule_pm_auto_clean(message, delay=10)
         return
 
     key = f"pm-{user_id}-{message.id}"
@@ -126,8 +134,10 @@ async def execute_pm_filter(client, message, search, spoll_string=None):
         reply_markup=markup,
         reply_to_message_id=message.id,
     )
-    if get_bot_setting('AUTO_DELETE', False):
+    if user_id in ADMINS and get_bot_setting('AUTO_DELETE', False):
         asyncio.create_task(safe_delete(result_msg, _pm_delay()))
+    else:
+        schedule_pm_auto_clean(message, result_msg)
 
 
 @Client.on_callback_query(filters.regex(r"^pmnext_"))
@@ -232,11 +242,12 @@ async def pm_file_delivery(client, query):
         try:
             invite_link = await get_force_sub_link(client)
             claim_pre = "checksubp" if protect else "checksub"
-            await query.message.reply_text(
+            lock_msg = await query.message.reply_text(
                 text=script.FORCE_SUB_TEXT,
                 reply_markup=build_force_sub_markup(invite_link, f"{claim_pre}#{file_id}"),
                 parse_mode=enums.ParseMode.HTML,
             )
+            schedule_pm_reply_clean(query.message.chat, user_id, lock_msg)
             return await query.answer("Join our updates channel first.")
         except Exception:
             return await query.answer("Please join our updates channel first!", show_alert=True)
@@ -261,8 +272,10 @@ async def pm_file_delivery(client, query):
             parse_mode=enums.ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([row]),
         )
-        if get_bot_setting('AUTO_DELETE', False):
+        if user_id in ADMINS and get_bot_setting('AUTO_DELETE', False):
             asyncio.create_task(safe_delete(verify_msg, _pm_delay()))
+        else:
+            schedule_pm_reply_clean(query.message.chat, user_id, verify_msg)
         return await query.answer("Verification required! Check below.", show_alert=True)
 
     if not FILE_CHANNEL:
@@ -284,8 +297,10 @@ async def pm_file_delivery(client, query):
             reply_markup=build_delivery_notice_markup(file_send.link),
         )
         await query.answer('Ready in channel!')
-        if get_bot_setting('AUTO_DELETE', False):
+        if user_id in ADMINS and get_bot_setting('AUTO_DELETE', False):
             asyncio.create_task(safe_delete(info_msg, _pm_delay()))
+        else:
+            schedule_pm_reply_clean(query.message.chat, user_id, info_msg)
     except BadRequest as e:
         err_up = str(e).upper()
         if "FILE_ID_INVALID" in err_up or "MEDIA_EMPTY" in err_up:
@@ -332,7 +347,7 @@ async def pm_spell_check_handler(client, msg):
     movielist = await get_spell_suggestions(msg.text)
     if not movielist:
         err = await msg.reply("No matching titles found. Try <code>/request Movie Name</code>.", parse_mode=enums.ParseMode.HTML)
-        asyncio.create_task(safe_delete(err, 10))
+        schedule_pm_auto_clean(msg, err, delay=10)
         return
     user = msg.from_user.id
     btn = [[InlineKeyboardButton(text=f"🔎 {movie}", callback_data=f"pmspolling#{user}#{idx}")] for idx, movie in enumerate(movielist)]
@@ -345,5 +360,7 @@ async def pm_spell_check_handler(client, msg):
         reply_to_message_id=msg.id,
     )
     PM_SPELL_CHECK[reply_msg.id] = movielist
-    if get_bot_setting('AUTO_DELETE', False):
+    if user in ADMINS and get_bot_setting('AUTO_DELETE', False):
         asyncio.create_task(safe_delete(reply_msg, _pm_delay()))
+    else:
+        schedule_pm_auto_clean(msg, reply_msg)

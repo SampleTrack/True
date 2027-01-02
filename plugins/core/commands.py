@@ -58,6 +58,7 @@ from utils import (
     is_maintenance_active,
     is_subscribed,
     safe_delete,
+    schedule_pm_auto_clean,
     temp,
     verify_user,
 )
@@ -137,6 +138,7 @@ def build_top_payload(limit: int = 10):
 @Client.on_message(filters.command(["help", "about"]) & filters.incoming)
 async def help_about_cmd(client, message):
     if not message.from_user or is_maintenance_active(message.from_user.id):
+        schedule_pm_auto_clean(message, delay=5)
         return
     cmd = message.command[0].lower()
     text = (
@@ -145,7 +147,8 @@ async def help_about_cmd(client, message):
         else script.ABOUT_TXT.format(temp.B_NAME, BOT_VERSION)
     )
     btn = InlineKeyboardMarkup([[InlineKeyboardButton("‹ Home", callback_data="start"), InlineKeyboardButton("✕ Close", callback_data="close_data")]])
-    await message.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=btn, disable_web_page_preview=True)
+    rep = await message.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=btn, disable_web_page_preview=True)
+    schedule_pm_auto_clean(message, rep)
 
 
 @Client.on_message(filters.command("ping") & filters.incoming)
@@ -163,6 +166,7 @@ async def ping_cmd(client, message):
         f"• <b>Version:</b> <code>v{BOT_VERSION}</code></blockquote>",
         parse_mode=enums.ParseMode.HTML,
     )
+    schedule_pm_auto_clean(message, msg)
 
 
 @Client.on_message(filters.command("id") & filters.incoming)
@@ -178,39 +182,49 @@ async def id_cmd(client, message):
             lines.append(f"• <b>Replied User ID:</b> <code>{reply.from_user.id}</code>")
         if reply.forward_from_chat:
             lines.append(f"• <b>Forwarded Chat ID:</b> <code>{reply.forward_from_chat.id}</code>")
-    await message.reply_text(
+    rep = await message.reply_text(
         "<b>🆔 Identifiers</b>\n\n<blockquote>" + "\n".join(lines) + "</blockquote>",
         parse_mode=enums.ParseMode.HTML,
     )
+    schedule_pm_auto_clean(message, rep)
 
 
 @Client.on_message(filters.command("recent") & filters.incoming)
 async def recent_cmd(client, message):
     if message.from_user and (message.from_user.id in temp.BANNED_USERS or is_maintenance_active(message.from_user.id)):
+        schedule_pm_auto_clean(message, delay=5)
         return
     text, markup = await build_recent_payload(10)
-    await message.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+    rep = await message.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+    schedule_pm_auto_clean(message, rep)
 
 
 @Client.on_message(filters.command("top") & filters.incoming)
 async def top_cmd(client, message):
     if message.from_user and (message.from_user.id in temp.BANNED_USERS or is_maintenance_active(message.from_user.id)):
+        schedule_pm_auto_clean(message, delay=5)
         return
     text, markup = build_top_payload(10)
-    await message.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+    rep = await message.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
+    schedule_pm_auto_clean(message, rep)
 
 
 @Client.on_message(filters.command("request") & filters.incoming)
 async def request_cmd(client, message):
     if not message.from_user or message.from_user.id in temp.BANNED_USERS or is_maintenance_active(message.from_user.id):
+        schedule_pm_auto_clean(message, delay=5)
         return
     if len(message.text.split(None, 1)) < 2:
-        return await message.reply_text("Usage: <code>/request Movie Name (Year)</code>", parse_mode=enums.ParseMode.HTML)
+        rep = await message.reply_text("Usage: <code>/request Movie Name (Year)</code>", parse_mode=enums.ParseMode.HTML)
+        schedule_pm_auto_clean(message, rep)
+        return
 
     req_text = message.text.split(None, 1)[1].strip()[:150]
     target_log = LOG_CHANNEL or (ADMINS[0] if ADMINS else None)
     if not target_log:
-        return await message.reply_text("✕ Request channel is not configured yet.")
+        rep = await message.reply_text("✕ Request channel is not configured yet.")
+        schedule_pm_auto_clean(message, rep)
+        return
 
     req_id = uuid.uuid4().hex[:8]
     PENDING_REQUESTS[req_id] = {
@@ -236,15 +250,17 @@ async def request_cmd(client, message):
             parse_mode=enums.ParseMode.HTML,
             reply_markup=btn,
         )
-        await message.reply_text(
+        rep = await message.reply_text(
             "<b>📩 Request Submitted</b>\n\n"
             f"<blockquote><b>Title:</b> <code>{html.escape(req_text)}</code>\n"
             "<b>Status:</b> ● Pending admin review</blockquote>",
             parse_mode=enums.ParseMode.HTML,
         )
+        schedule_pm_auto_clean(message, rep)
     except Exception as e:
         logger.warning(f"Failed sending request to log channel: {e}")
-        await message.reply_text("✕ Could not submit request right now. Please try later.")
+        rep = await message.reply_text("✕ Could not submit request right now. Please try later.")
+        schedule_pm_auto_clean(message, rep)
 
 
 @Client.on_callback_query(filters.regex(r"^req#") & filters.user(ADMINS))
@@ -496,7 +512,8 @@ async def verification(client, message):
     else:
         text = f"<b>❌ Access Pass · Expired</b>\n\n<blockquote>• <b>Last Expired:</b> <code>{expire_date} {expire_time}</code></blockquote>"
     btn = InlineKeyboardMarkup([[InlineKeyboardButton("‹ Home", callback_data="start"), InlineKeyboardButton("✕ Close", callback_data="close_data")]])
-    await message.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=btn)
+    rep = await message.reply_text(text, parse_mode=enums.ParseMode.HTML, reply_markup=btn)
+    schedule_pm_auto_clean(message, rep)
 
 
 @Client.on_message(filters.command('stats') & filters.user(ADMINS))
@@ -638,3 +655,17 @@ async def delete(bot, message):
         invalidate_media_cache()
         return await msg.edit('✅ File deleted from database.')
     await msg.edit('File not found in database.')
+
+
+@Client.on_message(
+    filters.private
+    & filters.incoming
+    & filters.regex(r"^/")
+    & ~filters.command(["start", "help", "about", "ping", "id", "recent", "top", "request", "verification"]),
+    group=5,
+)
+async def pm_unhandled_cmd_guard(client, message):
+    """Auto-delete unknown or admin-only slash commands sent by non-admins in bot PM."""
+    uid = message.from_user.id if message.from_user else None
+    if not uid or uid not in ADMINS:
+        schedule_pm_auto_clean(message, delay=5)

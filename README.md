@@ -1,6 +1,6 @@
-# 🎬 True (v6.6.1) — Telegram File Search Bot
+# 🎬 True (v6.7.0) — Telegram File Search Bot
 
-A high-speed Telegram bot that indexes media files from channels and delivers them on demand — with multi-stage ranked search, Option B tag-first buttons, collapsible Quality/Language filters, strict Article inline cards, conversion-first force-subscribe, restart-safe verification tokens, 4-tab live `/settings`, automated promotions, unified group/channel moderation, and safe-mode chat purging.
+A high-speed Telegram bot that indexes media files from channels and delivers them on demand — with multi-stage ranked search, Option B tag-first buttons, collapsible Quality/Language filters, strict Article inline cards, conversion-first force-subscribe, restart-safe verification tokens, 4-tab live `/settings`, automated promotions, unified group/channel moderation, PM auto-clean, and safe-mode chat purging.
 
 ---
 
@@ -9,8 +9,8 @@ A high-speed Telegram bot that indexes media files from channels and delivers th
 - 🔍 **Multi-stage ranked search** — noise-word stripping, glued token splitting (`kgf2` → `kgf 2`), `AND` `$text` + `textScore`, weighted title/year/quality/language re-ranking, unordered lookahead, relaxed core fallback, and zero-network local fuzzy spell-check (no extra Atlas indexes)
 - 🎞 **Option B tag-first buttons & filter bar** — keeps `[Size · Quality · Lang]` visible before titles on mobile alongside collapsible Quality (`480p`, `720p`, `1080p`, `4K`) & Language filters and `✕ Close`
 - 🪪 **Strict Article inline mode (`Option A`)** — returns clean metadata cards linking straight through Force-Sub and `FILE_CHANNEL` without exposing raw cached files or `DOCUMENT_INVALID` errors
-- 📁 **Strict auto & manual indexing (`/index`)** — accepts valid `document`, `video`, and `audio` media; rejects non-media (`.zip`, `.pdf`, images, text, `.apk`), corrupt, and duplicates
-- 📩 **PM submission & `/request` workflows** — admins can index shared files/channel links directly; user file submissions & `/request` titles route to `LOG_CHANNEL` with approval/fulfillment buttons and PM notifications
+- 📁 **Admin-only indexing (`/index` & PM)** — accepts valid `document`, `video`, and `audio` media from channels or admins; rejects non-media (`.zip`, `.pdf`, images, text, `.apk`), corrupt, and duplicates
+- 🧹 **PM auto-clean guard (non-admin)** — instant-deletes any media sent by normal users in bot PM, keeps `/start` permanent, and auto-deletes all other PM commands/searches/text after the timer (plus `/request` titles routed to `LOG_CHANNEL`)
 - 👥 **Unified Group & Channel Suite** — all moderation, lifecycle, info, and purge commands consolidated into `plugins/group/manager.py`
 - ⚙️ **4-Tab live CAPS `/settings` panel & `/admininfo`** — categorized controls (`Search`, `Delivery`, `Access`, `System`), intervals, maintenance lock, and live RAM, cache hit-rates, uptime, Atlas disk & commit telemetry
 - 🔐 **Conversion-first force-sub & restart-safe verification** — cached invite links, live membership re-check on `Claim Access` & `?start=subscribe`, plus 12-hour verification tokens persisted in MongoDB
@@ -25,9 +25,9 @@ A high-speed Telegram bot that indexes media files from channels and delivers th
 
 ```text
 ├── bot.py                   # Entry point, web server, startup analytics & daily reports
-├── info.py                  # Env configuration & centralized BOT_VERSION ("6.6.1")
+├── info.py                  # Env configuration & centralized BOT_VERSION ("6.7.0")
 ├── Script.py                # Native Telegram HTML blockquote UI/UX templates
-├── utils.py                 # TTLCache, query parser, tag-first UI builders, delivery guardrail, analytics & tabbed settings
+├── utils.py                 # TTLCache, query parser, tag-first UI builders, delivery guardrail, PM auto-clean & settings
 ├── requirements.txt         # Lean Python 3.13 / Render-safe dependencies
 ├── database/
 │   ├── __init__.py
@@ -38,15 +38,15 @@ A high-speed Telegram bot that indexes media files from channels and delivers th
     ├── route.py             # / and /health JSON endpoint
     ├── core/
     │   ├── banned.py        # Banned users & disabled group guards
-    │   ├── commands.py      # /start, /help, /about, /ping, /id, /recent, /top, /request, /stats, /admininfo, /ban, /unban, /users, /channel, /logs, /delete
+    │   ├── commands.py      # /start (preserved), user commands (PM auto-clean), admin tools & unhandled cmd guard
     │   └── inline.py        # Strict Article inline search (Option A) routing via Force-Sub & FILE_CHANNEL
     ├── filters/
     │   ├── gm_filter.py     # Group auto-filter, spam guard, Force-Sub recovery & hub callbacks
-    │   └── pm_filter.py     # PM filter, shared fmenu#/fset# filter callbacks & delinfo popup
+    │   └── pm_filter.py     # PM filter with non-admin auto-clean, shared fmenu#/fset# filter callbacks & delinfo popup
     ├── group/
     │   └── manager.py       # All group/channel moderation & unified /purge safe-mode command
     ├── media/
-    │   └── indexing.py      # Auto-index, /index, PM file/link submission & LOG_CHANNEL approval
+    │   └── indexing.py      # Auto-index, /index, admin-only PM media/link indexing & instant-delete non-admin PM media
     └── admin/
         ├── automation.py    # 4-tab live /settings panel, auto-promo & new-file notifications
         └── broadcast.py     # Concurrent user/group broadcasts (prunes deleted accounts)
@@ -181,6 +181,7 @@ python bot.py
 
 ## 📜 Changelog
 
+- **v6.7.0** — Restricted file & channel-link indexing strictly to `ADMINS`, removed non-admin `LOG_CHANNEL` submissions, added instant deletion for non-admin PM media, preserved `/start` permanently, and enabled PM auto-clean across all other non-admin commands, searches, follow-up cards, and stray text.
 - **v6.6.1** — Synced `README.md` version header & feature docs, added complete `Changelog` history, and enforced mandatory `README.md` updates on every release in `AGENTS.md` and release workflow.
 - **v6.6.0** — Complete UI & UX overhaul: Option B tag-first search/recent buttons, Option B `/start` banner photo with native HTML `<blockquote>` cards, Option A strict `Article` inline search (`FILE_CHANNEL`-only), live `Claim Access` & `?start=subscribe` Force-Sub funnel, 4-tab `/settings` console (`Search`, `Delivery`, `Access`, `System`), and command button parity.
 - **v6.5.1** — Unified all purge actions into a single safe-mode `/purge` command (PM, Groups, Channels) with live confirm card, Day 1 → Now scan, admin/pinned protection, and verified deletion reporting.

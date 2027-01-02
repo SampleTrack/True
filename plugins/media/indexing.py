@@ -9,9 +9,9 @@ from pyrogram.errors import FloodWait
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from database.ia_filterdb import is_allowed_video_media, save_file, unpack_new_file_id
-from info import ADMINS, CHANNELS, LOG_CHANNEL
+from info import ADMINS, CHANNELS
 from plugins.admin.automation import queue_new_file_notify
-from utils import TTLCache, is_maintenance_active, safe_delete, temp
+from utils import TTLCache, safe_delete
 
 logger = logging.getLogger(__name__)
 
@@ -149,81 +149,43 @@ async def edited_media(bot, message):
     await _validate_and_save_media(bot, message)
 
 
-@Client.on_message(filters.private & media_filter & filters.incoming, group=-1)
+@Client.on_message(filters.private & ~filters.text & ~filters.service & filters.incoming, group=-1)
 async def pm_media_submission(bot, message):
-    """Ask admin to index, or send non-admin PM media to LOG_CHANNEL for admin approval."""
-    if not message.from_user:
+    """Admin-only PM media indexing; instant-delete any media sent by non-admins in bot PM."""
+    uid = message.from_user.id if message.from_user else None
+    if not uid or uid not in ADMINS:
+        await safe_delete(message)
+        message.stop_propagation()
         return
-    uid = message.from_user.id
-    if uid in temp.BANNED_USERS or is_maintenance_active(uid):
+
+    if not (message.document or message.video or message.audio):
         return
 
     sub_id = uuid.uuid4().hex[:8]
     PENDING_SUBMISSIONS[sub_id] = {
-        "user_id": uid,
-        "user_mention": message.from_user.mention,
         "kind": "media",
         "chat_id": message.chat.id,
         "message_id": message.id,
     }
-
-    if uid in ADMINS:
-        btn = InlineKeyboardMarkup([[
-            InlineKeyboardButton("📥 Index File", callback_data=f"sub#idx#{sub_id}"),
-            InlineKeyboardButton("✕ Cancel", callback_data=f"sub#cancel#{sub_id}"),
-        ]])
-        await message.reply_text(
-            "<b>📥 Index Shared File?</b>\n\n"
-            "<blockquote>Checks valid media format (doc/video/audio), filename quality, and duplicates before saving.</blockquote>",
-            parse_mode=enums.ParseMode.HTML,
-            reply_markup=btn,
-            quote=True,
-        )
-        return
-
-    target_log = LOG_CHANNEL or (ADMINS[0] if ADMINS else None)
-    if not target_log:
-        return await message.reply_text("✕ Submission system is not configured yet.")
-
+    btn = InlineKeyboardMarkup([[
+        InlineKeyboardButton("📥 Index File", callback_data=f"sub#idx#{sub_id}"),
+        InlineKeyboardButton("✕ Cancel", callback_data=f"sub#cancel#{sub_id}"),
+    ]])
     await message.reply_text(
-        "<b>📩 File Submitted · ● Pending</b>\n\n"
-        "<blockquote>Your file was sent to admins for review. You will be notified here once approved or rejected.</blockquote>",
+        "<b>📥 Index Shared File?</b>\n\n"
+        "<blockquote>Checks valid media format (doc/video/audio), filename quality, and duplicates before saving.</blockquote>",
         parse_mode=enums.ParseMode.HTML,
+        reply_markup=btn,
         quote=True,
     )
-    try:
-        copied = await message.copy(target_log)
-        btn = InlineKeyboardMarkup([[
-            InlineKeyboardButton("✓ Approve & Index", callback_data=f"sub#approve#{sub_id}"),
-            InlineKeyboardButton("✕ Reject", callback_data=f"sub#reject#{sub_id}"),
-        ]])
-        await bot.send_message(
-            chat_id=target_log,
-            text=(
-                "<b>📥 #FileSubmission · ● Pending</b>\n\n"
-                f"<blockquote>• <b>From:</b> {message.from_user.mention} (<code>{uid}</code>)\n"
-                "• <b>Action:</b> Approve to validate &amp; index, or Reject.</blockquote>"
-            ),
-            parse_mode=enums.ParseMode.HTML,
-            reply_to_message_id=copied.id,
-            reply_markup=btn,
-        )
-    except Exception as e:
-        logger.warning(f"Failed forwarding user file submission to log channel: {e}")
 
 
 @Client.on_message(
-    filters.private & filters.text & filters.incoming & ~filters.regex(r"^/") & filters.regex(_TG_POST_LINK_RE),
+    filters.private & filters.text & filters.incoming & filters.user(ADMINS) & ~filters.regex(r"^/") & filters.regex(_TG_POST_LINK_RE),
     group=-1,
 )
 async def pm_link_submission(bot, message):
-    """Ask admin to index a pasted channel post link, or send non-admin links for admin approval."""
-    if not message.from_user:
-        return
-    uid = message.from_user.id
-    if uid in temp.BANNED_USERS or is_maintenance_active(uid):
-        return
-
+    """Ask admin to index a pasted Telegram channel post link in PM."""
     parsed = parse_channel_post_link(message.text)
     if not parsed:
         return
@@ -231,59 +193,25 @@ async def pm_link_submission(bot, message):
 
     sub_id = uuid.uuid4().hex[:8]
     PENDING_SUBMISSIONS[sub_id] = {
-        "user_id": uid,
-        "user_mention": message.from_user.mention,
         "kind": "link",
         "target_chat": target_chat,
         "target_msg_id": target_msg_id,
         "link": matched_url,
     }
-
-    if uid in ADMINS:
-        btn = InlineKeyboardMarkup([
-            [InlineKeyboardButton("📥 Index This Post", callback_data=f"sub#link1#{sub_id}")],
-            [InlineKeyboardButton(f"📚 Index 1 → {target_msg_id:,}", callback_data=f"sub#linkall#{sub_id}")],
-            [InlineKeyboardButton("✕ Cancel", callback_data=f"sub#cancel#{sub_id}")],
-        ])
-        await message.reply_text(
-            "<b>🔗 Channel Link Detected</b>\n\n"
-            f"<blockquote><code>{html.escape(matched_url)}</code></blockquote>\n\n"
-            "<i>Choose whether to index only this post or scan from ID 1:</i>",
-            parse_mode=enums.ParseMode.HTML,
-            reply_markup=btn,
-            disable_web_page_preview=True,
-            quote=True,
-        )
-        return
-
-    target_log = LOG_CHANNEL or (ADMINS[0] if ADMINS else None)
-    if not target_log:
-        return await message.reply_text("✕ Submission system is not configured yet.")
-
+    btn = InlineKeyboardMarkup([
+        [InlineKeyboardButton("📥 Index This Post", callback_data=f"sub#link1#{sub_id}")],
+        [InlineKeyboardButton(f"📚 Index 1 → {target_msg_id:,}", callback_data=f"sub#linkall#{sub_id}")],
+        [InlineKeyboardButton("✕ Cancel", callback_data=f"sub#cancel#{sub_id}")],
+    ])
     await message.reply_text(
-        "<b>📩 Link Submitted · ● Pending</b>\n\n"
-        "<blockquote>Your channel link was sent to admins for review. You will be notified here once handled.</blockquote>",
+        "<b>🔗 Channel Link Detected</b>\n\n"
+        f"<blockquote><code>{html.escape(matched_url)}</code></blockquote>\n\n"
+        "<i>Choose whether to index only this post or scan from ID 1:</i>",
         parse_mode=enums.ParseMode.HTML,
+        reply_markup=btn,
+        disable_web_page_preview=True,
         quote=True,
     )
-    try:
-        btn = InlineKeyboardMarkup([[
-            InlineKeyboardButton("✓ Approve & Index Post", callback_data=f"sub#approve#{sub_id}"),
-            InlineKeyboardButton("✕ Reject", callback_data=f"sub#reject#{sub_id}"),
-        ]])
-        await bot.send_message(
-            chat_id=target_log,
-            text=(
-                "<b>🔗 #LinkSubmission · ● Pending</b>\n\n"
-                f"<blockquote>• <b>From:</b> {message.from_user.mention} (<code>{uid}</code>)\n"
-                f"• <b>Link:</b> <code>{html.escape(matched_url)}</code></blockquote>"
-            ),
-            parse_mode=enums.ParseMode.HTML,
-            reply_markup=btn,
-            disable_web_page_preview=True,
-        )
-    except Exception as e:
-        logger.warning(f"Failed sending user link submission to log channel: {e}")
 
 
 @Client.on_callback_query(filters.regex(r"^sub#") & filters.user(ADMINS))
@@ -301,25 +229,6 @@ async def submission_callback(bot, query):
     sub = PENDING_SUBMISSIONS.pop(sub_id, None)
     if not sub:
         return await query.answer("This request has expired.", show_alert=True)
-
-    admin_name = query.from_user.mention if query.from_user else "Admin"
-
-    if action == "reject":
-        await query.message.edit_text(
-            "<b>✕ #Submission · Rejected</b>\n\n"
-            f"<blockquote>• <b>Reviewed by:</b> {admin_name}\n"
-            f"• <b>User:</b> {sub['user_mention']}</blockquote>",
-            parse_mode=enums.ParseMode.HTML,
-        )
-        try:
-            await bot.send_message(
-                chat_id=sub["user_id"],
-                text="<b>✕ Submission Rejected</b>\n\n<blockquote>An admin reviewed and rejected your submitted file/link.</blockquote>",
-                parse_mode=enums.ParseMode.HTML,
-            )
-        except Exception:
-            pass
-        return await query.answer("Rejected & user notified.")
 
     if action == "idx":
         await query.answer("Checking & indexing...")
@@ -348,41 +257,6 @@ async def submission_callback(bot, query):
         )
         await _run_batch_index(bot, query.message, sub["target_chat"], 1, sub["target_msg_id"])
         return
-
-    if action == "approve":
-        await query.answer("Processing approval...")
-        try:
-            if sub["kind"] == "media":
-                orig = await bot.get_messages(sub["chat_id"], sub["message_id"])
-            else:
-                orig = await bot.get_messages(sub["target_chat"], sub["target_msg_id"])
-            res = await _validate_and_save_media(bot, orig) if orig else "unsupported"
-        except Exception as e:
-            logger.warning(f"Approval fetch failed: {e}")
-            res = "error"
-
-        status_label = _RESULT_LABELS.get(res, res)
-        await query.message.edit_text(
-            "<b>✓ #Submission · Reviewed</b>\n\n"
-            f"<blockquote>• <b>Reviewed by:</b> {admin_name}\n"
-            f"• <b>User:</b> {sub['user_mention']}\n"
-            f"• <b>Result:</b> {status_label}</blockquote>",
-            parse_mode=enums.ParseMode.HTML,
-        )
-
-        if res == "saved":
-            user_msg = "<b>✓ Submission Approved</b>\n\n<blockquote>Your submitted file/link passed validation and was added to the index.</blockquote>"
-        elif res == "duplicate":
-            user_msg = "<b>ℹ️ Submission Reviewed</b>\n\n<blockquote>Your submitted file/link is already present in the index.</blockquote>"
-        else:
-            user_msg = (
-                "<b>⚠️ Submission Not Indexed</b>\n\n"
-                f"<blockquote>Admins approved your submission, but it failed media criteria:\n<code>{html.escape(status_label)}</code></blockquote>"
-            )
-        try:
-            await bot.send_message(chat_id=sub["user_id"], text=user_msg, parse_mode=enums.ParseMode.HTML)
-        except Exception:
-            pass
 
 
 @Client.on_callback_query(filters.regex(r"^index_cancel$") & filters.user(ADMINS))

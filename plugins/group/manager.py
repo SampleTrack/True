@@ -685,7 +685,8 @@ async def purge_command(client: Client, message: Message):
     # 1. Permission check for caller
     if chat_type == enums.ChatType.PRIVATE:
         if not initiator_id or initiator_id not in ADMINS:
-            return await message.reply_text("❌ <b>Admins only!</b>", parse_mode=enums.ParseMode.HTML)
+            await safe_delete(message)
+            return
     elif chat_type in (enums.ChatType.GROUP, enums.ChatType.SUPERGROUP):
         if not await admin_check(message):
             return await safe_delete(message)

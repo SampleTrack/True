@@ -553,6 +553,43 @@ async def safe_delete(message, delay: int = 0):
         pass
 
 
+def get_pm_clean_delay() -> int:
+    """Return PM auto-clean delay in seconds based on DELETE_DELAY_MIN setting."""
+    return max(1, int(get_bot_setting('DELETE_DELAY_MIN', 10) or 10)) * 60
+
+
+def schedule_pm_auto_clean(message, *bot_replies, delay: Optional[int] = None):
+    """Auto-delete non-admin PM messages and bot replies after delay (leaves /start untouched)."""
+    if not message or not getattr(message, "chat", None):
+        return
+    if message.chat.type != enums.ChatType.PRIVATE:
+        return
+    user = getattr(message, "from_user", None)
+    if user and user.id in ADMINS:
+        return
+    cmd = getattr(message, "command", None)
+    if cmd and str(cmd[0]).lower() == "start":
+        return
+
+    wait_sec = delay if delay is not None else get_pm_clean_delay()
+    asyncio.create_task(safe_delete(message, wait_sec))
+    for rep in bot_replies:
+        if rep is not None:
+            asyncio.create_task(safe_delete(rep, wait_sec))
+
+
+def schedule_pm_reply_clean(chat, user_id: Optional[int], *bot_replies, delay: Optional[int] = None):
+    """Auto-delete bot-sent PM follow-up replies for non-admins."""
+    if not chat or chat.type != enums.ChatType.PRIVATE:
+        return
+    if user_id and user_id in ADMINS:
+        return
+    wait_sec = delay if delay is not None else get_pm_clean_delay()
+    for rep in bot_replies:
+        if rep is not None:
+            asyncio.create_task(safe_delete(rep, wait_sec))
+
+
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 

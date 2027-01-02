@@ -74,7 +74,7 @@ def _gm_delay() -> int:
     return _gm_delay_min() * 60
 
 
-def build_gm_markup(files, key: str, req: int, offset: int, n_offset, total: int, quality=None, lang=None, menu=None):
+def build_gm_markup(files, key: str, req: int, offset: int, n_offset, total: int, quality=None, lang=None, menu=None, size=None):
     pre = 'filep' if get_bot_setting('PROTECT_CONTENT', PROTECT_CONTENT) else 'file'
     return build_search_markup(
         files,
@@ -89,6 +89,7 @@ def build_gm_markup(files, key: str, req: int, offset: int, n_offset, total: int
         lang=lang,
         menu=menu,
         pages_cb="pages",
+        size=size,
     )
 
 
@@ -285,7 +286,18 @@ async def auto_filter(client, msg, spoll=False, search=None, is_user_admin: bool
     chat_ref = message.chat.id if message else msg.message.chat.id
     key = f"{chat_ref}-{ref_id}"
     req = message.from_user.id if (message and message.from_user) else 0
-    BUTTONS[key] = {"q": query_text, "quality": None, "lang": None, "req": req}
+    BUTTONS[key] = {
+        "q": query_text,
+        "quality": None,
+        "size": None,
+        "lang": None,
+        "menu": None,
+        "req": req,
+        "offset": 0,
+        "files": files,
+        "n_offset": offset,
+        "total": total_results,
+    }
 
     markup = build_gm_markup(files, key, req, 0, offset, total_results)
     cap = format_search_caption(query_text, total_results)
@@ -311,10 +323,32 @@ async def next_page(bot, query):
     if not state:
         return await query.answer("Session expired. Search again.", show_alert=True)
     offset = int(offset_str) if offset_str.isdigit() else 0
-    files, n_offset, total = await get_search_results(state["q"], offset=offset, quality=state["quality"], lang=state["lang"])
+    files, n_offset, total = await get_search_results(
+        state["q"],
+        offset=offset,
+        quality=state.get("quality"),
+        size=state.get("size"),
+        lang=state.get("lang"),
+    )
     if not files:
         return await query.answer("No more files found.")
-    markup = build_gm_markup(files, key, int(req), offset, n_offset, total, quality=state["quality"], lang=state["lang"], menu=state.get("menu"))
+    state["offset"] = offset
+    state["files"] = files
+    state["n_offset"] = n_offset
+    state["total"] = total
+    BUTTONS[key] = state
+    markup = build_gm_markup(
+        files,
+        key,
+        int(req),
+        offset,
+        n_offset,
+        total,
+        quality=state.get("quality"),
+        lang=state.get("lang"),
+        menu=state.get("menu"),
+        size=state.get("size"),
+    )
     try:
         await query.edit_message_reply_markup(reply_markup=markup)
     except MessageNotModified:

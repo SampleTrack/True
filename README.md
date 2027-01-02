@@ -1,13 +1,13 @@
-# 🎬 True (v6.8.0) — Telegram File Search Bot
+# 🎬 True (v6.9.0) — Telegram File Search Bot
 
-A high-speed Telegram bot that indexes media files from channels and delivers them on demand — with multi-stage ranked search, Option B tag-first buttons, collapsible Quality/Language filters, strict Article inline cards, conversion-first force-subscribe, restart-safe verification tokens, 4-tab live `/settings`, automated promotions, advanced mode-based `/broadcast`, multi-step safe `/deleteall`, unified group/channel moderation, PM auto-clean, and safe-mode chat purging.
+A high-speed Telegram bot that indexes media files from channels and delivers them on demand — with multi-stage ranked search, microsecond RAM candidate pooling, Option B tag-first buttons, collapsible Quality / Size / Language filters, strict Article inline cards, conversion-first force-subscribe, restart-safe verification tokens, 4-tab live `/settings`, automated promotions, advanced mode-based `/broadcast`, multi-step safe `/deleteall`, unified group/channel moderation, PM auto-clean, and safe-mode chat purging.
 
 ---
 
 ## ✨ Features
 
-- 🔍 **Multi-stage ranked search** — noise-word stripping, glued token splitting (`kgf2` → `kgf 2`), `AND` `$text` + `textScore`, weighted title/year/quality/language re-ranking, unordered lookahead, relaxed core fallback, and zero-network local fuzzy spell-check (no extra Atlas indexes)
-- 🎞 **Option B tag-first buttons & filter bar** — keeps `[Size · Quality · Lang]` visible before titles on mobile alongside collapsible Quality (`480p`, `720p`, `1080p`, `4K`) & Language filters and `✕ Close`
+- 🔍 **Multi-stage ranked search & RAM Pool Engine** — noise-word stripping, glued token splitting (`kgf2` → `kgf 2`), `AND` `$text` + `textScore`, normalized punctuation scoring, trailer/sample demotion, single-query pool caching (`POOL_CACHE`), and zero-network local fuzzy spell-check (no extra Atlas indexes)
+- 🎞 **Microsecond Quality, Size & Language filters** — Option B tag-first `[Size · Quality · Lang]` buttons with instant zero-DB submenu toggles (`🎞 Quality`, `💾 Size` `<500M / 500M–1G / 1G–2G / 2G+`, `🌐 Language`), in-RAM microsecond filtering & paging (`500` candidates), and `🔄 Reset Filters`
 - 🪪 **Strict Article inline mode (`Option A`)** — returns clean metadata cards linking straight through Force-Sub and `FILE_CHANNEL` without exposing raw cached files or `DOCUMENT_INVALID` errors
 - 📢 **Advanced `/broadcast` & `/pinbroadcast`** — interactive pre-flight mode picker (`Active Only`, `Full Retry (All)`, `Blocked Only`), bulk `is_blocked` tracking & recovery detection, deactivated-account cleanup, live progress bar, send speed (`msg/s`), and ETA
 - 🗑 **Safe `/deleteall` index wipe** — 3-step PM-only safeguard (`Warning Card` → `Continue` → time-limited `WIPE-XXXXXX` code), blocks wipes during `/index`, drops & recreates `Telegram_files` indexes in `< 1s`, preserves users/groups/settings, and logs audit events
@@ -27,13 +27,13 @@ A high-speed Telegram bot that indexes media files from channels and delivers th
 
 ```text
 ├── bot.py                   # Entry point, web server, startup analytics & daily reports
-├── info.py                  # Env configuration & centralized BOT_VERSION ("6.8.0")
+├── info.py                  # Env configuration & centralized BOT_VERSION ("6.9.0")
 ├── Script.py                # Native Telegram HTML blockquote UI/UX templates
-├── utils.py                 # TTLCache, query parser, tag-first UI builders, delivery guardrail, PM auto-clean & settings
+├── utils.py                 # TTLCache, query parser, Quality/Size/Language filter UI, delivery guardrail & settings
 ├── requirements.txt         # Lean Python 3.13 / Render-safe dependencies
 ├── database/
 │   ├── __init__.py
-│   ├── ia_filterdb.py       # Motor media collection, ranked search, fuzzy spell-check & instant wipe_all_media()
+│   ├── ia_filterdb.py       # Motor media collection, RAM candidate pooling search, spell-check & wipe_all_media()
 │   └── users_chats_db.py    # Users (with is_blocked state), groups, bot_settings, promo texts & search analytics
 └── plugins/
     ├── __init__.py          # aiohttp web_server bootstrap
@@ -43,8 +43,8 @@ A high-speed Telegram bot that indexes media files from channels and delivers th
     │   ├── commands.py      # /start (preserved), user commands, safe /deleteall, admin tools & unhandled cmd guard
     │   └── inline.py        # Strict Article inline search (Option A) routing via Force-Sub & FILE_CHANNEL
     ├── filters/
-    │   ├── gm_filter.py     # Group auto-filter, spam guard, Force-Sub recovery & hub callbacks
-    │   └── pm_filter.py     # PM filter with non-admin auto-clean, shared fmenu#/fset# filter callbacks & delinfo popup
+    │   ├── gm_filter.py     # Group auto-filter, spam guard, Force-Sub recovery, instant paging & hub callbacks
+    │   └── pm_filter.py     # PM filter, zero-DB fmenu#, fset# (Quality/Size/Language), auto-clean & delinfo popup
     ├── group/
     │   └── manager.py       # All group/channel moderation & unified /purge safe-mode command
     ├── media/
@@ -184,6 +184,7 @@ python bot.py
 
 ## 📜 Changelog
 
+- **v6.9.0** — Added `💾 Size` search filters (`< 500 MB`, `500M–1G`, `1G–2G`, `2 GB+`), built the `POOL_CACHE` / `SUB_POOL_CACHE` in-RAM candidate pooling engine (making Quality, Size, Language, Reset, and pagination execute in microseconds with 0 DB round-trips for cached pools), made `fmenu#` menu toggles 100% zero-DB while preserving page offset, improved underscore/dubbed Language/Quality matching accuracy, enhanced `_rank_results` (punctuation normalization, word-boundary prefix boost, trailer/sample demotion), eliminated redundant `count_documents` queries on small result sets, and added `Pools` cache telemetry to `/admininfo`.
 - **v6.8.0** — Upgraded `/broadcast` & `/pinbroadcast` with pre-flight target modes (`Active Only`, `Full Retry`, `Blocked Only`), bulk `is_blocked` / recovery tracking, bulk deactivated pruning, progress bar, speed & ETA; upgraded `/grp_broadcast` live stats; and added multi-step PM-only Safe `/deleteall` (`Warning` → `Continue` → 60s `WIPE-XXXXXX` code, instant index-preserving drop, `/index` lock protection & `LOG_CHANNEL` audit log).
 - **v6.7.0** — Restricted file & channel-link indexing strictly to `ADMINS`, removed non-admin `LOG_CHANNEL` submissions, added instant deletion for non-admin PM media, preserved `/start` permanently, and enabled PM auto-clean across all other non-admin commands, searches, follow-up cards, and stray text.
 - **v6.6.1** — Synced `README.md` version header & feature docs, added complete `Changelog` history, and enforced mandatory `README.md` updates on every release in `AGENTS.md` and release workflow.

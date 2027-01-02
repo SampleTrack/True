@@ -111,12 +111,27 @@ DEL_INFO_ALERT = (
     "Please download or save this file before the timer expires!"
 )
 
+_MB = 1024 * 1024
+_GB = 1024 * _MB
+
 QUALITY_OPTIONS = ("480p", "720p", "1080p", "2160p")
 QUALITY_REGEX = {
-    "480p": r"\b480p\b",
-    "720p": r"\b720p\b",
-    "1080p": r"\b1080p\b",
-    "2160p": r"\b(2160p|4k|uhd)\b",
+    "480p": r"(?:^|[^a-zA-Z0-9])480p(?:$|[^0-9])",
+    "720p": r"(?:^|[^a-zA-Z0-9])720p(?:$|[^0-9])",
+    "1080p": r"(?:^|[^a-zA-Z0-9])1080p(?:$|[^0-9])",
+    "2160p": r"(?:^|[^a-zA-Z0-9])(?:2160p(?:$|[^0-9])|(?:4k|uhd)(?:$|[^a-zA-Z0-9]))",
+}
+SIZE_OPTIONS = (
+    ("lt500", "< 500 MB"),
+    ("500_1g", "500M–1G"),
+    ("1g_2g", "1G–2G"),
+    ("gt2g", "2 GB+"),
+)
+SIZE_RANGES = {
+    "lt500": (0, 500 * _MB),
+    "500_1g": (500 * _MB, _GB),
+    "1g_2g": (_GB, 2 * _GB),
+    "gt2g": (2 * _GB, None),
 }
 LANG_OPTIONS = (
     ("hin", "Hindi"),
@@ -129,14 +144,14 @@ LANG_OPTIONS = (
     ("dual", "Dual"),
 )
 LANG_REGEX = {
-    "hin": r"\b(hin|hindi)\b",
-    "eng": r"\b(eng|english)\b",
-    "tam": r"\b(tam|tamil)\b",
-    "tel": r"\b(tel|telugu)\b",
-    "mal": r"\b(mal|malayalam)\b",
-    "kan": r"\b(kan|kannada)\b",
-    "mar": r"\b(mar|marathi)\b",
-    "dual": r"\b(dual|multi)\b",
+    "hin": r"(?:^|[^a-zA-Z0-9])(?:hin(?:$|[^a-zA-Z0-9])|hindi(?:$|[^a-zA-Z0-9]|dub))",
+    "eng": r"(?:^|[^a-zA-Z0-9])(?:eng(?:$|[^a-zA-Z0-9])|english(?:$|[^a-zA-Z0-9]|dub))",
+    "tam": r"(?:^|[^a-zA-Z0-9])(?:tam(?:$|[^a-zA-Z0-9])|tamil(?:$|[^a-zA-Z0-9]|dub))",
+    "tel": r"(?:^|[^a-zA-Z0-9])(?:tel(?:$|[^a-zA-Z0-9])|telugu(?:$|[^a-zA-Z0-9]|dub))",
+    "mal": r"(?:^|[^a-zA-Z0-9])(?:mal(?:$|[^a-zA-Z0-9])|malayalam(?:$|[^a-zA-Z0-9]|dub))",
+    "kan": r"(?:^|[^a-zA-Z0-9])(?:kan(?:$|[^a-zA-Z0-9])|kannada(?:$|[^a-zA-Z0-9]|dub))",
+    "mar": r"(?:^|[^a-zA-Z0-9])(?:mar(?:$|[^a-zA-Z0-9])|marathi(?:$|[^a-zA-Z0-9]|dub))",
+    "dual": r"(?:^|[^a-zA-Z0-9])(?:dual|multi)(?:$|[^a-zA-Z0-9]|audio)",
 }
 
 _SEARCH_PUNCT_RE = re.compile(r"[_\.\-\+\!\?\,\:\;\(\)\[\]\{\}\/\\\|\~\`\'\"@#$%^&*=]+")
@@ -341,8 +356,12 @@ _LANG_SHORT = {
     "mar": "Mar",
     "dual": "Dual",
 }
-_COMPILED_QUALITY_RES = {k: re.compile(v, re.IGNORECASE) for k, v in QUALITY_REGEX.items()}
-_COMPILED_LANG_RES = {k: re.compile(v, re.IGNORECASE) for k, v in LANG_REGEX.items()}
+COMPILED_QUALITY_RES = {k: re.compile(v, re.IGNORECASE) for k, v in QUALITY_REGEX.items()}
+COMPILED_LANG_RES = {k: re.compile(v, re.IGNORECASE) for k, v in LANG_REGEX.items()}
+_COMPILED_QUALITY_RES = COMPILED_QUALITY_RES
+_COMPILED_LANG_RES = COMPILED_LANG_RES
+_LANG_MAP = dict(LANG_OPTIONS)
+_SIZE_MAP = dict(SIZE_OPTIONS)
 
 
 def extract_media_badges(file_name: Optional[str], file_type: Optional[str] = None) -> dict:
@@ -350,7 +369,7 @@ def extract_media_badges(file_name: Optional[str], file_type: Optional[str] = No
     raw = str(file_name or "")
     quality = None
     for q_key in ("2160p", "1080p", "720p", "480p"):
-        if _COMPILED_QUALITY_RES[q_key].search(raw):
+        if COMPILED_QUALITY_RES[q_key].search(raw):
             quality = "4K" if q_key == "2160p" else q_key
             break
 
@@ -358,7 +377,7 @@ def extract_media_badges(file_name: Optional[str], file_type: Optional[str] = No
     lang_full = None
     lang_short = None
     for code, label in LANG_OPTIONS:
-        if _COMPILED_LANG_RES[code].search(raw):
+        if COMPILED_LANG_RES[code].search(raw):
             lang_code = code
             lang_full = label
             lang_short = _LANG_SHORT.get(code, label[:3])
@@ -426,13 +445,21 @@ def generate_file_buttons(files, pre: str, single_button: bool):
     return rows
 
 
-def format_search_caption(query_text: str, total: int, quality: Optional[str] = None, lang: Optional[str] = None) -> str:
+def format_search_caption(
+    query_text: str,
+    total: int,
+    quality: Optional[str] = None,
+    lang: Optional[str] = None,
+    size: Optional[str] = None,
+) -> str:
     """Unified clean HTML search summary card shared by Group and PM filters."""
     tags = []
     if quality:
         tags.append("4K" if quality == "2160p" else quality.upper())
+    if size:
+        tags.append(_SIZE_MAP.get(size, size))
     if lang:
-        tags.append(dict(LANG_OPTIONS).get(lang, lang.upper()))
+        tags.append(_LANG_MAP.get(lang, lang.upper()))
     tag_str = f" · <code>{' · '.join(tags)}</code>" if tags else ""
     return (
         "<b>🔍 Search Results</b>\n"
@@ -442,25 +469,34 @@ def format_search_caption(query_text: str, total: int, quality: Optional[str] = 
     )
 
 
-def build_filter_rows(key: str, quality: Optional[str] = None, lang: Optional[str] = None, menu: Optional[str] = None):
-    """Build sleek collapsible Quality / Language filter chip rows for search menus."""
+def build_filter_rows(
+    key: str,
+    quality: Optional[str] = None,
+    lang: Optional[str] = None,
+    menu: Optional[str] = None,
+    size: Optional[str] = None,
+):
+    """Build sleek collapsible Quality / Size / Language filter chip rows for search menus."""
     q_label = f"🎞 {('4K' if quality == '2160p' else quality)} ✓" if quality else "🎞 Quality"
-    l_name = dict(LANG_OPTIONS).get(lang, lang) if lang else None
+    s_label = f"💾 {_SIZE_MAP.get(size, size)} ✓" if size else "💾 Size"
+    l_name = _LANG_MAP.get(lang, lang) if lang else None
     l_label = f"🌐 {l_name} ✓" if l_name else "🌐 Language"
 
-    rows = []
-    header = [
+    rows = [[
         InlineKeyboardButton(q_label, callback_data=f"fmenu#q#{key}"),
+        InlineKeyboardButton(s_label, callback_data=f"fmenu#s#{key}"),
         InlineKeyboardButton(l_label, callback_data=f"fmenu#l#{key}"),
-    ]
-    if quality or lang:
-        header.append(InlineKeyboardButton("✕ Reset", callback_data=f"fset#clear#{key}"))
-    rows.append(header)
+    ]]
 
     if menu == "q":
         rows.append([
             InlineKeyboardButton(f"{'• ' if quality == q else ''}{'4K' if q == '2160p' else q.upper()}", callback_data=f"fset#q:{q}#{key}")
             for q in QUALITY_OPTIONS
+        ])
+    elif menu == "s":
+        rows.append([
+            InlineKeyboardButton(f"{'• ' if size == code else ''}{label}", callback_data=f"fset#s:{code}#{key}")
+            for code, label in SIZE_OPTIONS
         ])
     elif menu == "l":
         lang_btns = [
@@ -485,6 +521,7 @@ def build_search_markup(
     lang: Optional[str] = None,
     menu: Optional[str] = None,
     pages_cb: str = "pages",
+    size: Optional[str] = None,
 ) -> InlineKeyboardMarkup:
     """Shared Group/PM search keyboard with Option B tag-first buttons, pagination, filters, and Close."""
     btn = generate_file_buttons(files, file_prefix, bool(get_bot_setting('SINGLE_BUTTON', True)))
@@ -498,8 +535,12 @@ def build_search_markup(
         if str(n_offset).isdigit() and int(n_offset) > 0:
             nav_row.append(InlineKeyboardButton("Next ›", callback_data=f"{next_prefix}_{req}_{key}_{n_offset}"))
         btn.append(nav_row)
-    btn.extend(build_filter_rows(key, quality=quality, lang=lang, menu=menu))
-    btn.append([InlineKeyboardButton("✕ Close", callback_data="close_data")])
+    btn.extend(build_filter_rows(key, quality=quality, lang=lang, menu=menu, size=size))
+    footer = []
+    if quality or size or lang:
+        footer.append(InlineKeyboardButton("🔄 Reset Filters", callback_data=f"fset#clear#{key}"))
+    footer.append(InlineKeyboardButton("✕ Close", callback_data="close_data"))
+    btn.append(footer)
     return InlineKeyboardMarkup(btn)
 
 
@@ -974,7 +1015,7 @@ async def build_live_stats_text(force_refresh: bool = False) -> str:
 
 async def build_admin_info_text() -> str:
     """Diagnostic health card showing RAM, cache hit rates, uptime, DB size, and deploy info."""
-    from database.ia_filterdb import FILE_CACHE, SEARCH_CACHE
+    from database.ia_filterdb import FILE_CACHE, POOL_CACHE, SEARCH_CACHE
 
     deploy = get_deploy_info()
     uptime_s = int(max(0.0, _time.monotonic() - temp.STARTED_AT))
@@ -994,6 +1035,7 @@ async def build_admin_info_text() -> str:
         f"• <b>Uptime:</b> <code>{d}d {h}h {m}m {s}s</code> · <b>RAM:</b> <code>{ram_mb:.1f} MB</code></blockquote>\n\n"
         "<blockquote><b>⚡ Cache Hit Rates</b>\n"
         f"• <b>Search:</b> <code>{len(SEARCH_CACHE)}/{SEARCH_CACHE.maxsize}</code> (<code>{SEARCH_CACHE.hit_rate():.1f}%</code>)\n"
+        f"• <b>Pools:</b> <code>{len(POOL_CACHE)}/{POOL_CACHE.maxsize}</code> (<code>{POOL_CACHE.hit_rate():.1f}%</code>)\n"
         f"• <b>File:</b> <code>{len(FILE_CACHE)}/{FILE_CACHE.maxsize}</code> (<code>{FILE_CACHE.hit_rate():.1f}%</code>)\n"
         f"• <b>Sub / Admin:</b> <code>{SUB_CACHE.hit_rate():.1f}%</code> / <code>{CHAT_ADMIN_CACHE.hit_rate():.1f}%</code></blockquote>\n\n"
         "<blockquote><b>💾 Atlas M0 Storage</b>\n"

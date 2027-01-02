@@ -58,7 +58,7 @@ def _pm_delay() -> int:
     return _pm_delay_min() * 60
 
 
-def _build_pm_markup(files, key: str, user_id: int, offset: int, n_offset, total: int, quality=None, lang=None, menu=None):
+def _build_pm_markup(files, key: str, user_id: int, offset: int, n_offset, total: int, quality=None, lang=None, menu=None, size=None):
     return build_search_markup(
         files,
         key=key,
@@ -72,6 +72,7 @@ def _build_pm_markup(files, key: str, user_id: int, offset: int, n_offset, total
         lang=lang,
         menu=menu,
         pages_cb="pm_pages",
+        size=size,
     )
 
 
@@ -125,7 +126,18 @@ async def execute_pm_filter(client, message, search, spoll_string=None):
         return
 
     key = f"pm-{user_id}-{message.id}"
-    PM_BUTTONS[key] = {"q": target_search, "quality": None, "lang": None, "req": user_id}
+    PM_BUTTONS[key] = {
+        "q": target_search,
+        "quality": None,
+        "size": None,
+        "lang": None,
+        "menu": None,
+        "req": user_id,
+        "offset": 0,
+        "files": files,
+        "n_offset": offset,
+        "total": total_results,
+    }
     markup = _build_pm_markup(files, key, user_id, 0, offset, total_results)
     result_msg = await client.send_message(
         chat_id=message.chat.id,
@@ -155,10 +167,32 @@ async def pm_next_page(bot, query):
         return await query.answer("Search session expired. Please search again.", show_alert=True)
 
     offset = int(offset_str) if offset_str.isdigit() else 0
-    files, n_offset, total = await get_search_results(state["q"], offset=offset, quality=state["quality"], lang=state["lang"])
+    files, n_offset, total = await get_search_results(
+        state["q"],
+        offset=offset,
+        quality=state.get("quality"),
+        size=state.get("size"),
+        lang=state.get("lang"),
+    )
     if not files:
         return await query.answer("No more files found.")
-    markup = _build_pm_markup(files, key, int(req), offset, n_offset, total, quality=state["quality"], lang=state["lang"], menu=state.get("menu"))
+    state["offset"] = offset
+    state["files"] = files
+    state["n_offset"] = n_offset
+    state["total"] = total
+    PM_BUTTONS[key] = state
+    markup = _build_pm_markup(
+        files,
+        key,
+        int(req),
+        offset,
+        n_offset,
+        total,
+        quality=state.get("quality"),
+        lang=state.get("lang"),
+        menu=state.get("menu"),
+        size=state.get("size"),
+    )
     try:
         await query.edit_message_reply_markup(reply_markup=markup)
     except MessageNotModified:
@@ -168,7 +202,7 @@ async def pm_next_page(bot, query):
 
 @Client.on_callback_query(filters.regex(r"^(fmenu|fset)#"))
 async def filter_bar_callback(client, query):
-    """Shared Quality / Language filter handler for both Group and PM menus."""
+    """Shared Quality / Size / Language filter handler for both Group and PM menus."""
     parts = query.data.split("#", 2)
     if len(parts) != 3:
         return await query.answer()
@@ -184,50 +218,75 @@ async def filter_bar_callback(client, query):
     if state.get("req") not in (0, query.from_user.id):
         return await query.answer("This is not your search menu!", show_alert=True)
 
-    def _markup_for(files_list, n_off, tot, q, lng, menu_val):
+    def _markup_for(files_list, cur_off, n_off, tot, q, sz, lng, menu_val):
         if is_pm:
-            return _build_pm_markup(files_list, key, state["req"], 0, n_off, tot, q, lng, menu=menu_val)
+            return _build_pm_markup(files_list, key, state["req"], cur_off, n_off, tot, q, lng, menu=menu_val, size=sz)
         pre = 'filep' if get_bot_setting('PROTECT_CONTENT', PROTECT_CONTENT) else 'file'
-        return build_search_markup(files_list, key, state["req"], 0, n_off, tot, "next", pre, q, lng, menu=menu_val, pages_cb="pages")
+        return build_search_markup(files_list, key, state["req"], cur_off, n_off, tot, "next", pre, q, lng, menu=menu_val, pages_cb="pages", size=sz)
 
     if kind == "fmenu":
         menu = None if state.get("menu") == val else val
         state["menu"] = menu
+        cur_off = state.get("offset", 0)
+        files = state.get("files")
+        if files is not None:
+            n_offset = state.get("n_offset", "")
+            total = state.get("total", len(files))
+        else:
+            files, n_offset, total = await get_search_results(
+                state["q"],
+                offset=cur_off,
+                quality=state.get("quality"),
+                size=state.get("size"),
+                lang=state.get("lang"),
+            )
+            state["files"] = files
+            state["n_offset"] = n_offset
+            state["total"] = total
         cache[key] = state
-        files, n_offset, total = await get_search_results(state["q"], offset=0, quality=state["quality"], lang=state["lang"])
-        markup = _markup_for(files, n_offset, total, state["quality"], state["lang"], menu)
+        markup = _markup_for(files, cur_off, n_offset, total, state.get("quality"), state.get("size"), state.get("lang"), menu)
         try:
             await query.edit_message_reply_markup(reply_markup=markup)
         except MessageNotModified:
             pass
         return await query.answer()
 
-    new_q, new_l = state["quality"], state["lang"]
+    new_q = state.get("quality")
+    new_s = state.get("size")
+    new_l = state.get("lang")
     if val == "clear":
-        new_q, new_l = None, None
+        new_q, new_s, new_l = None, None, None
     elif val.startswith("q:"):
         picked = val.split(":", 1)[1]
         new_q = None if new_q == picked else picked
+    elif val.startswith("s:"):
+        picked = val.split(":", 1)[1]
+        new_s = None if new_s == picked else picked
     elif val.startswith("l:"):
         picked = val.split(":", 1)[1]
         new_l = None if new_l == picked else picked
 
-    files, n_offset, total = await get_search_results(state["q"], offset=0, quality=new_q, lang=new_l)
+    files, n_offset, total = await get_search_results(state["q"], offset=0, quality=new_q, size=new_s, lang=new_l)
     if not files:
         return await query.answer("No files match that filter!", show_alert=True)
 
     state["quality"] = new_q
+    state["size"] = new_s
     state["lang"] = new_l
     state["menu"] = None
+    state["offset"] = 0
+    state["files"] = files
+    state["n_offset"] = n_offset
+    state["total"] = total
     cache[key] = state
 
-    markup = _markup_for(files, n_offset, total, new_q, new_l, None)
-    cap = format_search_caption(state["q"], total, new_q, new_l)
+    markup = _markup_for(files, 0, n_offset, total, new_q, new_s, new_l, None)
+    cap = format_search_caption(state["q"], total, new_q, new_l, size=new_s)
     try:
         await query.message.edit_text(cap, parse_mode=enums.ParseMode.HTML, reply_markup=markup)
     except MessageNotModified:
         pass
-    await query.answer("Filter applied!")
+    await query.answer("Filters cleared!" if val == "clear" else f"Found {total:,} files!")
 
 
 @Client.on_callback_query(filters.regex(r"^pmfile#"))

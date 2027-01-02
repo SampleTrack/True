@@ -17,7 +17,7 @@ Hey {0}, here is how to find media fast:
 
 <blockquote>🔍 <b>Search Anywhere</b>
 • <b>Group / PM:</b> Send any movie or series name (typos are auto-cleaned)
-• <b>Filters:</b> Tap <code>Quality</code> or <code>Language</code> below results
+• <b>Filters:</b> Tap <code>Quality</code>, <code>Size</code> or <code>Language</code> below results
 • <b>Inline:</b> Type <code>@{1} title</code> in any chat (optional: <code>| video</code> / <code>| document</code>)</blockquote>
 
 <blockquote expandable>⚡ <b>Commands</b>

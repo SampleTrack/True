@@ -13,9 +13,6 @@ from utils import (
     COMPILED_LANG_RES,
     COMPILED_QUALITY_RES,
     FILES_SIZE_CACHE,
-    LANG_REGEX,
-    QUALITY_REGEX,
-    SIZE_RANGES,
     SPELL_CACHE,
     STATS_CACHE,
     TTLCache,
@@ -29,10 +26,9 @@ logger.setLevel(logging.INFO)
 
 db = mongo_client[DATABASE_NAME]
 
-POOL_LIMIT = 500
-SEARCH_CACHE = TTLCache(maxsize=800, ttl=180)
-POOL_CACHE = TTLCache(maxsize=250, ttl=300)
-SUB_POOL_CACHE = TTLCache(maxsize=250, ttl=300)
+POOL_LIMIT = 200
+SEARCH_CACHE = TTLCache(maxsize=1000, ttl=180)
+POOL_CACHE = TTLCache(maxsize=300, ttl=300)
 FILE_CACHE = TTLCache(maxsize=1500, ttl=300)
 TITLE_CACHE = TTLCache(maxsize=2, ttl=1800)
 
@@ -116,7 +112,6 @@ class Media:
 def invalidate_media_cache():
     SEARCH_CACHE.clear()
     POOL_CACHE.clear()
-    SUB_POOL_CACHE.clear()
     FILE_CACHE.clear()
     FILES_SIZE_CACHE.clear()
     STATS_CACHE.clear()
@@ -235,7 +230,7 @@ def _slice_page(files, total_results: int, offset: int, max_results: int):
     return page, next_offset, int(total_results)
 
 
-def _rank_results(files, parsed: dict, quality: str = None, lang: str = None):
+def _rank_results(files, parsed: dict):
     """Weighted accuracy scorer so exact, word-prefix, phrase, and tag-matched titles always appear first."""
     q_lower = (parsed.get("query") or "").lower().strip()
     words = parsed.get("words") or []
@@ -245,8 +240,8 @@ def _rank_results(files, parsed: dict, quality: str = None, lang: str = None):
     ordered_re = re.compile(r'.*'.join(re.escape(w) for w in words), re.IGNORECASE) if words else None
     word_res = [re.compile(r'\b' + re.escape(w) + r'\b', re.IGNORECASE) for w in words]
     hint_year = parsed.get("year")
-    hint_q = quality or parsed.get("quality")
-    hint_l = lang or parsed.get("lang")
+    hint_q = parsed.get("quality")
+    hint_l = parsed.get("lang")
     q_re = COMPILED_QUALITY_RES.get(hint_q)
     l_re = COMPILED_LANG_RES.get(hint_l)
     demote_extras = not any(w in _QUERY_EXTRA_WORDS for w in words)
@@ -281,70 +276,18 @@ def _rank_results(files, parsed: dict, quality: str = None, lang: str = None):
     return sorted(files, key=_score)
 
 
-def _filter_media_in_ram(files, quality=None, size=None, lang=None, include_caption: bool = False):
-    """Sub-millisecond in-memory Quality / Size / Language filter over cached MediaFile candidates."""
-    q_re = COMPILED_QUALITY_RES.get(quality) if quality else None
-    l_re = COMPILED_LANG_RES.get(lang) if lang else None
-    sz_bounds = SIZE_RANGES.get(size) if size else None
-    if not q_re and not l_re and not sz_bounds:
-        return files
-
-    min_b = sz_bounds[0] if sz_bounds else 0
-    max_b = sz_bounds[1] if sz_bounds else None
-    out = []
-    for doc in files:
-        if sz_bounds:
-            fsz = int(getattr(doc, 'file_size', 0) or 0)
-            if fsz < min_b or (max_b is not None and fsz >= max_b):
-                continue
-        if q_re or l_re:
-            hay = getattr(doc, 'file_name', '') or ''
-            if include_caption:
-                cap = getattr(doc, 'caption', None)
-                if cap:
-                    hay = f"{hay} {cap}"
-            if q_re and not q_re.search(hay):
-                continue
-            if l_re and not l_re.search(hay):
-                continue
-        out.append(doc)
-    return out
-
-
-def _apply_facets(filter_doc: dict, file_type=None, quality=None, lang=None, size=None, include_caption: bool = False):
-    clauses = [filter_doc] if filter_doc else []
-    if file_type:
-        clauses.append({'file_type': file_type})
-    if size and size in SIZE_RANGES:
-        min_b, max_b = SIZE_RANGES[size]
-        rng = {'$gte': min_b}
-        if max_b is not None:
-            rng['$lt'] = max_b
-        clauses.append({'file_size': rng})
-    if quality and quality in QUALITY_REGEX:
-        q_clause = {'file_name': {'$regex': QUALITY_REGEX[quality], '$options': 'i'}}
-        if include_caption:
-            q_clause = {'$or': [q_clause, {'caption': {'$regex': QUALITY_REGEX[quality], '$options': 'i'}}]}
-        clauses.append(q_clause)
-    if lang and lang in LANG_REGEX:
-        l_clause = {'file_name': {'$regex': LANG_REGEX[lang], '$options': 'i'}}
-        if include_caption:
-            l_clause = {'$or': [l_clause, {'caption': {'$regex': LANG_REGEX[lang], '$options': 'i'}}]}
-        clauses.append(l_clause)
-    if not clauses:
-        return {}
-    if len(clauses) == 1:
-        return clauses[0]
-    return {'$and': clauses}
+def _with_file_type(base_filter: dict, file_type=None) -> dict:
+    if not file_type:
+        return base_filter
+    if not base_filter:
+        return {'file_type': file_type}
+    return {'$and': [base_filter, {'file_type': file_type}]}
 
 
 async def _fetch_pool_stages(
     col,
     parsed: dict,
     file_type=None,
-    quality=None,
-    size=None,
-    lang=None,
     use_caption: bool = False,
     limit: int = POOL_LIMIT,
     skip_offset: int = 0,
@@ -353,14 +296,7 @@ async def _fetch_pool_stages(
     core_words = parsed["core_words"]
 
     async def _run_stage(base_filter, text_sort: bool = False):
-        search_filter = _apply_facets(
-            base_filter,
-            file_type=file_type,
-            quality=quality,
-            lang=lang,
-            size=size,
-            include_caption=use_caption,
-        )
+        search_filter = _with_file_type(base_filter, file_type=file_type)
         if text_sort:
             proj = {**_MEDIA_PROJECTION, 'score': {'$meta': 'textScore'}}
             cursor = col.find(search_filter, proj).sort([('score', {'$meta': 'textScore'})])
@@ -382,8 +318,8 @@ async def _fetch_pool_stages(
 
         files = [MediaFile(d) for d in raw_docs]
         if skip_offset == 0:
-            files = _rank_results(files, parsed, quality=quality, lang=lang)
-        return {"files": files, "total": int(total), "complete": complete, "offset": skip_offset}
+            files = _rank_results(files, parsed)
+        return {"files": files, "total": int(total), "complete": complete}
 
     # 1. Fast AND $text search sorted by textScore (uses existing $text index)
     if not use_caption:
@@ -392,7 +328,14 @@ async def _fetch_pool_stages(
         if res:
             return res
 
-    # 2. Ordered regex (handles partial words like "aveng" & caption filter)
+    # 2. Fast core-terms $text fallback before slow regex scans (handles mismatched year/quality/lang tags)
+    if core_words and len(core_words) < len(words) and not use_caption:
+        core_terms = ' '.join(f'"{w.replace(chr(34), "")}"' for w in core_words)
+        res = await _run_stage({'$text': {'$search': core_terms}}, text_sort=True)
+        if res:
+            return res
+
+    # 3. Ordered regex (handles partial words like "aveng" & caption filter)
     if len(words) == 1:
         raw_pattern = r'(\b|[\.\+\-_])' + re.escape(words[0]) + r'(\b|[\.\+\-_])'
     else:
@@ -406,7 +349,7 @@ async def _fetch_pool_stages(
     except re.error:
         pass
 
-    # 3. Unordered all-words lookahead regex (e.g. "2024 pushpa" matches "Pushpa 2 2024")
+    # 4. Unordered all-words lookahead regex (e.g. "2024 pushpa" matches "Pushpa 2 2024")
     if len(words) > 1:
         try:
             u_pat = ''.join(f'(?=.*{re.escape(w)})' for w in words)
@@ -417,13 +360,6 @@ async def _fetch_pool_stages(
                 return res
         except re.error:
             pass
-
-    # 4. Relaxed core-terms fallback (drops year/quality/lang tag when user over-specified query)
-    if core_words and len(core_words) < len(words) and not use_caption:
-        core_terms = ' '.join(f'"{w.replace(chr(34), "")}"' for w in core_words)
-        res = await _run_stage({'$text': {'$search': core_terms}}, text_sort=True)
-        if res:
-            return res
 
     # 5. Substring fallback for single word typos/partials ("deadp" -> "Deadpool")
     if len(words) == 1 and len(words[0]) >= 3:
@@ -436,25 +372,16 @@ async def _fetch_pool_stages(
         except re.error:
             pass
 
-    return {"files": [], "total": 0, "complete": True, "offset": skip_offset}
+    return {"files": [], "total": 0, "complete": True}
 
 
-async def get_search_results(
-    query,
-    file_type=None,
-    max_results=10,
-    offset=0,
-    filter=False,
-    quality=None,
-    lang=None,
-    size=None,
-):
-    """Multi-stage ranked search with RAM candidate pooling for microsecond facet filtering & paging."""
+async def get_search_results(query, file_type=None, max_results=10, offset=0, filter=False):
+    """Multi-stage ranked search with RAM candidate pooling for microsecond searches & Next/Prev paging."""
     parsed = parse_search_query(query or "")
     clean_query = parsed["query"]
     words = parsed["words"]
     use_caption = bool(get_bot_setting('USE_CAPTION_FILTER', USE_CAPTION_FILTER))
-    cache_key = (clean_query, file_type or None, quality or None, size or None, lang or None, max_results, offset, use_caption)
+    cache_key = (clean_query, file_type or None, max_results, offset, use_caption)
     cached = SEARCH_CACHE.get(cache_key)
     if cached is not None:
         return cached
@@ -463,7 +390,7 @@ async def get_search_results(
 
     # 0. Instant 0-sec latest-to-oldest path when query is empty (e.g. "@botname ")
     if not words:
-        empty_filter = _apply_facets({}, file_type=file_type, quality=quality, lang=lang, size=size, include_caption=use_caption)
+        empty_filter = _with_file_type({}, file_type=file_type)
         raw_docs = await col.find(empty_filter, _MEDIA_PROJECTION).sort('$natural', -1).skip(offset).limit(max_results).to_list(length=max_results)
         if not raw_docs:
             return [], '', 0
@@ -478,7 +405,7 @@ async def get_search_results(
             next_offset = ''
         return [MediaFile(d) for d in raw_docs], next_offset, total_results
 
-    # 1. Fetch or reuse ranked base candidate pool (covers <= 500 matches completely in RAM)
+    # 1. Fetch or reuse ranked base candidate pool (instant RAM Prev/Next paging up to 20 pages)
     pool_key = (clean_query, file_type or None, use_caption)
     pool = POOL_CACHE.get(pool_key)
     if pool is None:
@@ -490,77 +417,17 @@ async def get_search_results(
         SEARCH_CACHE[cache_key] = res
         return res
 
-    has_facets = bool(quality or size or lang)
-
-    # 2. Microsecond unfiltered slice from RAM pool
-    if not has_facets and (pool["complete"] or (offset + max_results) <= len(pool["files"])):
+    # 2. Microsecond slice from RAM pool (zero DB I/O)
+    if pool["complete"] or (offset + max_results) <= len(pool["files"]):
         res = _slice_page(pool["files"], pool["total"], offset, max_results)
         SEARCH_CACHE[cache_key] = res
         return res
 
-    # 3. Microsecond Quality / Size / Language filter in Python RAM (zero MongoDB I/O)
-    if pool["complete"]:
-        matched = _filter_media_in_ram(pool["files"], quality=quality, size=size, lang=lang, include_caption=use_caption)
-        res = _slice_page(matched, len(matched), offset, max_results)
-        SEARCH_CACHE[cache_key] = res
-        return res
-
-    # 4. Large catalog (>500 base matches): check SUB_POOL_CACHE & complete single-facet parent pools first
-    sub_key = (clean_query, file_type or None, quality or None, size or None, lang or None, use_caption)
-    sub_pool = SUB_POOL_CACHE.get(sub_key)
-    if sub_pool is not None:
-        if sub_pool["total"] == 0:
-            res = ([], '', 0)
-            SEARCH_CACHE[cache_key] = res
-            return res
-        if sub_pool["complete"] or (offset + max_results) <= len(sub_pool["files"]):
-            res = _slice_page(sub_pool["files"], sub_pool["total"], offset, max_results)
-            SEARCH_CACHE[cache_key] = res
-            return res
-
-    if has_facets:
-        parent_keys = [
-            (clean_query, file_type or None, quality, None, None, use_caption) if quality else None,
-            (clean_query, file_type or None, None, size, None, use_caption) if size else None,
-            (clean_query, file_type or None, None, None, lang, use_caption) if lang else None,
-        ]
-        for pk in parent_keys:
-            if not pk or pk == sub_key:
-                continue
-            parent = SUB_POOL_CACHE.get(pk)
-            if parent is not None and parent["complete"]:
-                matched = _filter_media_in_ram(parent["files"], quality=quality, size=size, lang=lang, include_caption=use_caption)
-                sub_pool = {"files": matched, "total": len(matched), "complete": True, "offset": 0}
-                SUB_POOL_CACHE[sub_key] = sub_pool
-                res = _slice_page(matched, len(matched), offset, max_results)
-                SEARCH_CACHE[cache_key] = res
-                return res
-
-    # 5. Deep pagination (>500 offset) or initial large-pool faceted DB query
-    if offset < POOL_LIMIT:
-        sub_pool = await _fetch_pool_stages(
-            col,
-            parsed,
-            file_type=file_type,
-            quality=quality,
-            size=size,
-            lang=lang,
-            use_caption=use_caption,
-            limit=POOL_LIMIT,
-            skip_offset=0,
-        )
-        SUB_POOL_CACHE[sub_key] = sub_pool
-        res = _slice_page(sub_pool["files"], sub_pool["total"], offset, max_results)
-        SEARCH_CACHE[cache_key] = res
-        return res
-
+    # 3. Deep pagination (>= 200 offset on massive queries)
     deep = await _fetch_pool_stages(
         col,
         parsed,
         file_type=file_type,
-        quality=quality,
-        size=size,
-        lang=lang,
         use_caption=use_caption,
         limit=max_results,
         skip_offset=offset,

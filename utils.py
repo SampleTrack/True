@@ -111,27 +111,11 @@ DEL_INFO_ALERT = (
     "Please download or save this file before the timer expires!"
 )
 
-_MB = 1024 * 1024
-_GB = 1024 * _MB
-
-QUALITY_OPTIONS = ("480p", "720p", "1080p", "2160p")
 QUALITY_REGEX = {
     "480p": r"(?:^|[^a-zA-Z0-9])480p(?:$|[^0-9])",
     "720p": r"(?:^|[^a-zA-Z0-9])720p(?:$|[^0-9])",
     "1080p": r"(?:^|[^a-zA-Z0-9])1080p(?:$|[^0-9])",
     "2160p": r"(?:^|[^a-zA-Z0-9])(?:2160p(?:$|[^0-9])|(?:4k|uhd)(?:$|[^a-zA-Z0-9]))",
-}
-SIZE_OPTIONS = (
-    ("lt500", "< 500 MB"),
-    ("500_1g", "500M–1G"),
-    ("1g_2g", "1G–2G"),
-    ("gt2g", "2 GB+"),
-)
-SIZE_RANGES = {
-    "lt500": (0, 500 * _MB),
-    "500_1g": (500 * _MB, _GB),
-    "1g_2g": (_GB, 2 * _GB),
-    "gt2g": (2 * _GB, None),
 }
 LANG_OPTIONS = (
     ("hin", "Hindi"),
@@ -358,10 +342,6 @@ _LANG_SHORT = {
 }
 COMPILED_QUALITY_RES = {k: re.compile(v, re.IGNORECASE) for k, v in QUALITY_REGEX.items()}
 COMPILED_LANG_RES = {k: re.compile(v, re.IGNORECASE) for k, v in LANG_REGEX.items()}
-_COMPILED_QUALITY_RES = COMPILED_QUALITY_RES
-_COMPILED_LANG_RES = COMPILED_LANG_RES
-_LANG_MAP = dict(LANG_OPTIONS)
-_SIZE_MAP = dict(SIZE_OPTIONS)
 
 
 def extract_media_badges(file_name: Optional[str], file_type: Optional[str] = None) -> dict:
@@ -445,67 +425,14 @@ def generate_file_buttons(files, pre: str, single_button: bool):
     return rows
 
 
-def format_search_caption(
-    query_text: str,
-    total: int,
-    quality: Optional[str] = None,
-    lang: Optional[str] = None,
-    size: Optional[str] = None,
-) -> str:
+def format_search_caption(query_text: str, total: int) -> str:
     """Unified clean HTML search summary card shared by Group and PM filters."""
-    tags = []
-    if quality:
-        tags.append("4K" if quality == "2160p" else quality.upper())
-    if size:
-        tags.append(_SIZE_MAP.get(size, size))
-    if lang:
-        tags.append(_LANG_MAP.get(lang, lang.upper()))
-    tag_str = f" · <code>{' · '.join(tags)}</code>" if tags else ""
     return (
         "<b>🔍 Search Results</b>\n"
-        f"<blockquote><b>Query:</b> <code>{html.escape(str(query_text))}</code>{tag_str}\n"
+        f"<blockquote><b>Query:</b> <code>{html.escape(str(query_text))}</code>\n"
         f"<b>Matches:</b> <code>{total:,}</code> files</blockquote>\n"
         "<i>Tap any file below to open it in our channel:</i>"
     )
-
-
-def build_filter_rows(
-    key: str,
-    quality: Optional[str] = None,
-    lang: Optional[str] = None,
-    menu: Optional[str] = None,
-    size: Optional[str] = None,
-):
-    """Build sleek collapsible Quality / Size / Language filter chip rows for search menus."""
-    q_label = f"🎞 {('4K' if quality == '2160p' else quality)} ✓" if quality else "🎞 Quality"
-    s_label = f"💾 {_SIZE_MAP.get(size, size)} ✓" if size else "💾 Size"
-    l_name = _LANG_MAP.get(lang, lang) if lang else None
-    l_label = f"🌐 {l_name} ✓" if l_name else "🌐 Language"
-
-    rows = [[
-        InlineKeyboardButton(q_label, callback_data=f"fmenu#q#{key}"),
-        InlineKeyboardButton(s_label, callback_data=f"fmenu#s#{key}"),
-        InlineKeyboardButton(l_label, callback_data=f"fmenu#l#{key}"),
-    ]]
-
-    if menu == "q":
-        rows.append([
-            InlineKeyboardButton(f"{'• ' if quality == q else ''}{'4K' if q == '2160p' else q.upper()}", callback_data=f"fset#q:{q}#{key}")
-            for q in QUALITY_OPTIONS
-        ])
-    elif menu == "s":
-        rows.append([
-            InlineKeyboardButton(f"{'• ' if size == code else ''}{label}", callback_data=f"fset#s:{code}#{key}")
-            for code, label in SIZE_OPTIONS
-        ])
-    elif menu == "l":
-        lang_btns = [
-            InlineKeyboardButton(f"{'• ' if lang == code else ''}{label}", callback_data=f"fset#l:{code}#{key}")
-            for code, label in LANG_OPTIONS
-        ]
-        rows.append(lang_btns[:4])
-        rows.append(lang_btns[4:8])
-    return rows
 
 
 def build_search_markup(
@@ -517,13 +444,9 @@ def build_search_markup(
     total: int,
     next_prefix: str = "next",
     file_prefix: str = "file",
-    quality: Optional[str] = None,
-    lang: Optional[str] = None,
-    menu: Optional[str] = None,
     pages_cb: str = "pages",
-    size: Optional[str] = None,
 ) -> InlineKeyboardMarkup:
-    """Shared Group/PM search keyboard with Option B tag-first buttons, pagination, filters, and Close."""
+    """Shared Group/PM search keyboard with Option B tag-first buttons, Prev/Next pagination, and Close."""
     btn = generate_file_buttons(files, file_prefix, bool(get_bot_setting('SINGLE_BUTTON', True)))
     total_pages = max(1, (int(total) + 9) // 10)
     current_page = (offset // 10) + 1
@@ -535,12 +458,7 @@ def build_search_markup(
         if str(n_offset).isdigit() and int(n_offset) > 0:
             nav_row.append(InlineKeyboardButton("Next ›", callback_data=f"{next_prefix}_{req}_{key}_{n_offset}"))
         btn.append(nav_row)
-    btn.extend(build_filter_rows(key, quality=quality, lang=lang, menu=menu, size=size))
-    footer = []
-    if quality or size or lang:
-        footer.append(InlineKeyboardButton("🔄 Reset Filters", callback_data=f"fset#clear#{key}"))
-    footer.append(InlineKeyboardButton("✕ Close", callback_data="close_data"))
-    btn.append(footer)
+    btn.append([InlineKeyboardButton("✕ Close", callback_data="close_data")])
     return InlineKeyboardMarkup(btn)
 
 
